@@ -38,7 +38,13 @@
 
 ## 配置
 
-默认值见 `cordis.patch.yml`；可在 DSH profile 插件配置里覆盖：
+在 DSH `0.4.0-rc.1` 中启用插件后，打开侧栏「插件 → 会话交接 → 设置」，可分组调整常用行为与文档、压力阈值、转录和子智能体。
+
+- **保存**：点「保存更改」一次提交所有修改，使用同一 profile 的会话共享这些设置。页面不会自动保存；可主动放弃修改，离开页面也会丢弃未保存的改动。
+- **压力阈值**：每项指标都按 `Watch ≤ Soft ≤ Urgent` 设置，`Soft` 对应建议交接（`recommended`）。上下文比例用 0 到 1 之间的小数，如 60% 填 `0.6`。
+- **「现在交接」提示词**：会话交接面板里保存的文案仅在本设备上优先于 `handoffPrompt`。在面板点「编辑 → 恢复默认」可清除本设备的覆盖；若 `handoffPrompt` 也为空，则使用内置文案。
+
+默认值见 `cordis.patch.yml`：
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
@@ -56,7 +62,7 @@
 | `transcript` | true | 另存可搜索的完整转录 sidecar |
 | `transcriptMaxChars` | 120000 | 转录字符上限，超出折掉中间 |
 | `transcriptReasoning` | false | 转录是否包含推理块 |
-| `transcriptToolOutput` | true | 转录是否包含工具参数与结果 |
+| `transcriptToolOutput` | true | 转录是否包含工具结果；关闭后仍会记录工具调用参数 |
 | `subagents` | `interrupt` | 子智能体处理：`off` / `keep`（只记录）/ `interrupt`（请求打断仍在运行的） |
 | `subagentTakeover` | true | 为未完成子智能体写自包含接手提示词 |
 | `subagentMaxItems` | 8 | 详细记录的子智能体数量上限（0..50） |
@@ -85,7 +91,10 @@
 
 ## 开发与自测
 
+先安装开发依赖，否则 Host 自测会跳过原生配置校验。
+
 ```powershell
+npm install --ignore-scripts --no-package-lock
 node --check index.js
 node selftest.mjs          # selftest: ok
 node --check client.js

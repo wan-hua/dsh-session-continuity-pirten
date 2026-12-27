@@ -7,6 +7,7 @@
  * logic test rather than a pixel test.
  */
 
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -309,5 +310,62 @@ if (!JSON.stringify(succeeded).includes('dsh-handoff-root')) throw new Error('su
 // No projection yet.
 const waiting = render({ useProjection: () => undefined })
 if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error('waiting render failed')
+
+// The bundle form edits only changed fields and keeps the original revision.
+{
+  const fields = [...readFileSync(join(here, 'cordis.patch.yml'), 'utf8').matchAll(/^        (\w+):/gm)].map(m => m[1])
+  let snapshot = { status: 'ready', revision: 7, writable: true,
+    value: { handoffDir: '.dsh/handoffs', autoHandoff: true, contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85 } }
+  let page
+  const writes = []
+  const form = { getSnapshot: () => snapshot, mutate: async (...args) => { writes.push(args); return true } }
+  moduleFace.apply({ ...ctx, inject(names, use) {
+    assert.deepEqual(names, ['configForms'])
+    use({
+      configForms: { get(id) { assert.equal(id, 'session-handoff'); return form } },
+      slots: {
+        inject(name, register) { assert.equal(name, 'plugins.bundle.config'); register() },
+        register(options, component) { assert.equal(options.key, loaded.id); page = component },
+      },
+    })
+  } })
+  React.useSyncExternalStore = (_, read) => read()
+  const state = []
+  let cursor
+  React.useState = initial => {
+    const i = cursor++
+    return [state[i] ?? initial, value => { state[i] = value }]
+  }
+  function editSettings() {
+    cursor = 0
+    const tree = page({ view: 'page' })
+    const controls = {}
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit)
+      if (!node?.props) return
+      if (node.props.name) controls[node.props.name] = node.props
+      visit(node.props.children)
+    }
+    visit(tree)
+    return { controls, tree, submit: () => tree.props.onSubmit({ preventDefault() {} }) }
+  }
+  assert.deepEqual(Object.keys(editSettings().controls).sort(), fields.sort())
+  editSettings().controls.autoHandoff.onChange({ target: { checked: false } })
+  const ratio = value => editSettings().controls.contextSoft.onChange({ target: { value: String(value), valueAsNumber: value } })
+  ratio('')
+  assert.equal(editSettings().controls.contextSoft.required, true)
+  assert.doesNotMatch(JSON.stringify(editSettings().tree), /应满足/)
+  ratio(0.3)
+  assert.match(JSON.stringify(editSettings().tree), /上下文占比应满足/)
+  await editSettings().submit()
+  assert.equal(writes.length, 0)
+  ratio(0.7)
+  await editSettings().submit()
+  assert.deepEqual(writes, [[[{ op: 'set', path: ['autoHandoff'], value: false }, { op: 'set', path: ['contextSoft'], value: 0.7 }], 7]])
+  ratio(0.8)
+  snapshot = { ...snapshot, revision: 8 }
+  await editSettings().submit()
+  assert.equal(writes.length, 1)
+}
 
 console.log('client selftest: ok')

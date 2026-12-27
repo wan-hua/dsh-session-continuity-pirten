@@ -72,6 +72,53 @@ const SUBAGENT_MODES = new Set(['off', 'keep', 'interrupt'])
 /** Upper bound for a custom handoff instruction, in characters. */
 const HANDOFF_PROMPT_MAX = 4000
 
+/** Older Hosts without the optional schema peer or volatile fields still pass plain patch values. */
+async function loadConfigSchema() {
+  let Schema
+  try {
+    Schema = (await import('@deepseek-ai/schemastery')).default
+  } catch (error) {
+    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes("Cannot find package '@deepseek-ai/schemastery'")) return undefined
+    throw error
+  }
+  if (typeof Schema.prototype.volatile !== 'function') return undefined
+
+  const ratio = Schema.number().min(0).max(1)
+  const fields = {
+    turnsWatch: Schema.natural(),
+    turnsSoft: Schema.natural(),
+    turnsUrgent: Schema.natural(),
+    stepsWatch: Schema.natural(),
+    stepsSoft: Schema.natural(),
+    stepsUrgent: Schema.natural(),
+    contextWatch: ratio,
+    contextSoft: ratio,
+    contextUrgent: ratio,
+    contextTokensWatch: Schema.natural(),
+    contextTokensSoft: Schema.natural(),
+    contextTokensUrgent: Schema.natural(),
+    coldCacheBoost: Schema.number().min(0).max(4),
+    handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
+    language: Schema.union(['zh', 'en']),
+    handoffPrompt: Schema.string().max(HANDOFF_PROMPT_MAX).role('textarea'),
+    concludeTurn: Schema.boolean(),
+    autoHandoff: Schema.boolean(),
+    autoOpenNewSession: Schema.boolean(),
+    transcript: Schema.boolean(),
+    transcriptMaxChars: Schema.natural().min(10000).max(2000000),
+    transcriptReasoning: Schema.boolean(),
+    transcriptToolOutput: Schema.boolean(),
+    subagents: Schema.union([...SUBAGENT_MODES]),
+    subagentTakeover: Schema.boolean(),
+    subagentMaxItems: Schema.natural().max(50),
+    subagentChars: Schema.natural().min(200).max(8000),
+  }
+  for (const key of Object.keys(fields)) fields[key] = fields[key].default(DEFAULTS[key]).volatile()
+  return Schema.object(fields)
+}
+
+export const Config = await loadConfigSchema()
+
 const LEVEL_RANK = { low: 0, watch: 1, recommended: 2, urgent: 3 }
 
 const LABELS = {
@@ -168,9 +215,13 @@ function clamp(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, value))
 }
 
-/** Normalize the bundle config once; patch rows may be partial or absent. */
+/** Snapshot each live field once per operation; plain, partial patch rows also work. */
 function normalizeConfig(raw) {
-  const input = raw !== null && typeof raw === 'object' ? raw : {}
+  const input = {}
+  for (const key of Object.keys(DEFAULTS)) {
+    const value = raw?.[key]
+    input[key] = typeof value?.get === 'function' ? value.get() : value
+  }
   const turnsWatch = Math.max(0, finite(input.turnsWatch, DEFAULTS.turnsWatch))
   const turnsSoft = Math.max(turnsWatch, finite(input.turnsSoft, DEFAULTS.turnsSoft))
   const turnsUrgent = Math.max(turnsSoft, finite(input.turnsUrgent, DEFAULTS.turnsUrgent))
@@ -302,7 +353,7 @@ function pressureText(state, assessment, config) {
   return lines.join('\n')
 }
 
-/** Static policy section shown in every system prompt. */
+/** Policy section rendered at prompt assembly, including after a live update. */
 function policyText(config) {
   if (!config.autoHandoff) {
     return `## Session longevity and handoff
@@ -320,11 +371,11 @@ When the level is \`recommended\` or \`urgent\` AND the work is at a durable che
 
 Before calling, fill the handoff completely: goal, current state, completed work, remaining work, decisions and constraints, key files, verification, and a self-contained next prompt. The next Session cannot see this conversation, so the next prompt must stand on its own.
 
-\`session_handoff\` writes a Markdown handoff plus a searchable transcript sidecar, opens a fresh Session in the same working directory, sends the continuation prompt, and ends this turn. The fresh Session reads the handoff first and greps the transcript only when a detail is missing. After it returns successfully, stop: the new Session has already started. Do not call it mid-step, do not call it for a trivial session, and never call it from a subagent Session.
+\`session_handoff\` writes a Markdown handoff${config.transcript ? ' plus a searchable transcript sidecar' : ''}, opens a fresh Session in the same working directory, and sends the continuation prompt.${config.concludeTurn ? ' It ends this turn on success.' : ''} The fresh Session reads the handoff first${config.transcript ? ' and greps the transcript only when a detail is missing' : ''}. Do not duplicate work in the old Session after a successful handoff. Do not call it mid-step, do not call it for a trivial session, and never call it from a subagent Session.
 
 When the handoff request names a next-Session mode (for example \`agentPreset: "ptc"\`), pass that exact id as the \`agentPreset\` argument. Omit \`agentPreset\` only when the request says to inherit the current mode.
 
-${config.subagents === 'off' ? '' : `The handoff also snapshots this Session's subagents into the document. With \`subagents: "${config.subagents}"\`, still-running ones are ${config.subagents === 'interrupt' ? 'interrupted (fire-and-forget) so they stop spending tokens' : 'left running'}; the fresh Session receives a self-contained resume prompt for each unfinished subagent and respawns it with its own \`subagent\` tool. Do not rely on the fresh Session being able to message the old children directly.`}
+${config.subagents === 'off' ? '' : `The handoff also snapshots this Session's subagents into the document. With \`subagents: "${config.subagents}"\`, still-running ones are ${config.subagents === 'interrupt' ? 'interrupted (fire-and-forget) so they stop spending tokens' : 'left running'}.${config.subagentTakeover ? ' The fresh Session receives resume prompts for unfinished subagents included in the handoff and respawns them with its own `subagent` tool.' : ''} Do not rely on the fresh Session being able to message the old children directly.`}
 
 Current thresholds: recommended at turn ${config.turnsSoft}, step ${config.stepsSoft}, or context ${Math.round(config.contextSoft * 100)}% / ${formatTokens(config.contextTokensSoft)} tokens; urgent at turn ${config.turnsUrgent}, step ${config.stepsUrgent}, or context ${Math.round(config.contextUrgent * 100)}% / ${formatTokens(config.contextTokensUrgent)} tokens.${config.coldCacheBoost > 0 ? ' When the last request\'s prompt cache hit rate is low, the effective context ratio is raised so the handoff trigger fires earlier.' : ''}`
 }
@@ -1120,11 +1171,11 @@ async function probeHandoffTarget(ctx, sourceId, sessionId) {
 }
 
 /** Register the tool. */
-function createTool(ctx, config, completed, inFlight, getPressureState) {
+function createTool(ctx, getConfig, completed, inFlight, getPressureState) {
   return {
     name: TOOL_NAME,
     description:
-      'Create a durable handoff and continue the work in a fresh Session. Call this once, only at a clean checkpoint, when the <session-pressure> block reports level recommended or urgent. It writes a Markdown handoff plus a searchable transcript sidecar, snapshots this Session\'s subagents (optionally interrupting the ones still running, per config), opens a new Session in the same workspace, sends the continuation prompt with self-contained subagent resume prompts, and ends this turn. The new Session cannot see this conversation, so every argument must be self-contained.',
+      'Create a durable Markdown handoff and continue the work in a fresh Session in the same workspace. Call once at a clean checkpoint when the user requests it or the current handoff policy and <session-pressure> block call for it. Transcript export, subagent handling and ending this turn depend on the current settings. The new Session cannot see this conversation, so every argument must be self-contained.',
     parameters: {
       type: 'object',
       properties: {
@@ -1235,7 +1286,7 @@ function createTool(ctx, config, completed, inFlight, getPressureState) {
       const running = inFlight.get(session.id)
       if (running !== undefined) return await running
 
-      const operation = performHandoff({ ctx, config, session, args, exec, getPressureState })
+      const operation = performHandoff({ ctx, config: getConfig(), session, args, exec, getPressureState })
       inFlight.set(session.id, operation)
       try {
         const result = await operation
@@ -1649,7 +1700,7 @@ function readPressureState(handle, projections, session) {
 }
 
 /** Register the pressure projection. */
-function registerProjection(ctx, config, getPresets, getModels) {
+function registerProjection(ctx, getConfig, getPresets, getModels) {
   const projections = serviceOf(ctx, 'sessionProjections')
   if (projections === undefined || typeof projections.register !== 'function') {
     ctx.logger?.warn?.('session-handoff: this DSH build exposes no sessionProjections service; pressure metrics and the panel status stay empty until it returns')
@@ -1662,6 +1713,7 @@ function registerProjection(ctx, config, getPresets, getModels) {
     wire: {
       viewSchema: { parse: (value) => value },
       view: (state) => {
+        const config = getConfig()
         const assessment = assess(state, config)
         return {
           turn: state.turn,
@@ -1800,7 +1852,7 @@ export const inject = ['tools', 'systemPrompt', 'sessionProjections']
 
 /** Activate the bundle. */
 export async function apply(ctx, rawConfig) {
-  const config = normalizeConfig(rawConfig)
+  const getConfig = () => normalizeConfig(rawConfig)
   const completed = new Map()
   const inFlight = new Map()
   let presets = []
@@ -1810,7 +1862,7 @@ export async function apply(ctx, rawConfig) {
   try {
     // 0.2.2+/0.3 return an awaitable handle; 0.2.0/0.2.1 return a synchronous
     // disposer and must be read through the registry-level stateOf fallback.
-    pressureHandle = await registerProjection(ctx, config, () => presets, () => models)
+    pressureHandle = await registerProjection(ctx, getConfig, () => presets, () => models)
   } catch (error) {
     ctx.logger?.warn?.(`session-handoff: the pressure projection could not be registered on this DSH build (${String(error)}); continuing without pressure metrics`)
   }
@@ -1895,32 +1947,33 @@ export async function apply(ctx, rawConfig) {
     install('the Session policy section', () => ctx.systemPrompt.section({
       name: 'session-handoff-policy',
       order: 650,
-      text: policyText(config),
+      text: () => policyText(getConfig()),
     }))
     install('the pressure context block', () => ctx.systemPrompt.context({
       name: 'session-handoff-pressure',
       order: 4500,
       text: (context) => {
-        const agent = context?.agent ?? context?.scope
-        if (agent?.session === undefined) return ''
-        const state = getPressureState(agent.session)
+        const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
+        if (session === undefined) return ''
+        const state = getPressureState(session)
         if (state === undefined) return ''
+        const config = getConfig()
         return pressureText(state, assess(state, config), config)
       },
     }))
-    install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, config, completed, inFlight, getPressureState)))
+    install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, getConfig, completed, inFlight, getPressureState)))
     install('the /handoff command', () => {
       const commands = serviceOf(ctx, 'commands')
       if (commands === undefined || typeof commands.register !== 'function') {
         throw new Error('the DSH commands service is not available')
       }
-      return commands.register({
+      const register = (language) => commands.register({
         name: 'handoff',
-        description: config.language === 'en'
+        description: language === 'en'
           ? 'Hand off this Session into a fresh Session now; optional provider/model and continuation instruction'
           : '立即把当前会话交接给新会话；可带新会话模型 provider/model 和续接指令',
         input: {
-          hint: config.language === 'en' ? '[provider/model] [instruction]' : '[provider/model] [续接指令]',
+          hint: language === 'en' ? '[provider/model] [instruction]' : '[provider/model] [续接指令]',
         },
         handler: async ({ agent, rawInput, signal }) => {
           try {
@@ -1956,9 +2009,7 @@ export async function apply(ctx, rawConfig) {
                 ? undefined
                 : `State at request: turn ${state.turn}, step ${state.step}, context ${formatTokens(state.lastInputTokens)} tokens.`,
             ].filter(Boolean)
-            const nextPrompt = instruction !== ''
-              ? `${instruction}\n\nContinue the work from the previous Session. Read the handoff document first; open the transcript sidecar and grep it only for details the handoff does not cover.`
-              : 'Continue the work from the previous Session. Read the handoff document first; open the transcript sidecar and grep it only for details the handoff does not cover.'
+            const nextPrompt = `${instruction ? `${instruction}\n\n` : ''}Continue the work from the previous Session. Read the handoff document first.`
             const args = {
               summary: summaryParts.join(' '),
               nextPrompt,
@@ -1967,7 +2018,7 @@ export async function apply(ctx, rawConfig) {
             }
             const operation = performHandoff({
               ctx,
-              config,
+              config: getConfig(),
               session,
               args,
               exec: { signal, agent, concludeTurn: () => {} },
@@ -1986,6 +2037,16 @@ export async function apply(ctx, rawConfig) {
           }
         },
       })
+      // DSH freezes command descriptions and input hints at registration.
+      let unregister = register(getConfig().language)
+      if (typeof ctx.on === 'function' && typeof unregister === 'function') {
+        install('the /handoff language listener', () => ctx.on('loader/volatile-update', (paths) => {
+          if (stopped || !paths.some(([key]) => key === 'language')) return
+          unregister()
+          unregister = register(getConfig().language)
+        }))
+      }
+      return () => unregister?.()
     })
     return () => {
       stopped = true

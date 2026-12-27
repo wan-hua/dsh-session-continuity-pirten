@@ -2,7 +2,25 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { apply } from './index.js'
+import { apply, Config } from './index.js'
+
+// The shipped patch has one flat config of simple scalars; no YAML dependency.
+const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
+const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
+  key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
+]))
+assert.equal(Object.keys(defaults).length, 27)
+if (Config === undefined) {
+  assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
+  console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
+} else {
+  const fields = Config({})
+  assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
+  for (const [key, value] of Object.entries({
+    turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
+    handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', transcriptMaxChars: 9999, subagents: 'other', subagentMaxItems: 51,
+  })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
+}
 
 const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))
 const cleanup = []
@@ -10,6 +28,7 @@ const cleanup = []
 let projection
 let tool
 let command
+let volatileUpdate
 const selectedModels = []
 let pressureContext
 let policySection
@@ -116,6 +135,10 @@ const subagents = {
 }
 
 const ctx = {
+  on(event, handler) {
+    if (event === 'loader/volatile-update') volatileUpdate = handler
+    return () => {}
+  },
   effect(setup) {
     const disposer = setup()
     cleanup.push(disposer)
@@ -244,8 +267,9 @@ const ctx = {
   },
   commands: {
     register(definition) {
+      assert.equal(command, undefined, 'unregister the previous command before replacing it')
       command = definition
-      return () => {}
+      return () => { command = undefined }
     },
   },
   llm: {
@@ -258,7 +282,13 @@ const ctx = {
   },
 }
 
-await apply(ctx, {})
+// Model the Loader's stable field handles, including on Hosts without the schema peer.
+const settings = { ...defaults }
+await apply(ctx, Object.fromEntries(Object.keys(settings).map(key => [key, { get: () => settings[key] }])))
+function updateSettings(changes) {
+  Object.assign(settings, changes)
+  volatileUpdate(Object.keys(changes).map(key => [key]))
+}
 assert.ok(projection, 'projection registered')
 assert.ok(tool, 'tool registered')
 assert.ok(command, 'handoff command registered')
@@ -315,7 +345,7 @@ assert.match(pressure, /level: recommended/)
 assert.match(pressure, /handoff: recommended/)
 assert.match(pressure, /cache_read="98%"/)
 
-const policy = policySection.text
+const policy = policySection.text()
 assert.match(policy, /session_handoff/)
 assert.match(policy, /recommended at turn 20/)
 
@@ -676,12 +706,14 @@ workspaces.pop()
       },
     },
   }
-  await apply(legacy, {})
+  await apply(legacy, { turnsUrgent: 22, autoHandoff: false })
   assert.ok(legacyPressure, 'legacy pressure context registered')
   const legacyText = legacyPressure.text({ agent: { session } })
   assert.match(legacyText, /<session-pressure /)
   assert.match(legacyText, /turn="22"/)
   assert.match(legacyText, /step="677"/)
+  assert.match(legacyText, /level: urgent/)
+  assert.match(legacyText, /autoHandoff: false/)
   assert.ok(registryReads > 0, 'legacy registry stateOf was read')
 }
 
@@ -737,6 +769,34 @@ assert.ok(selectedModels.some((entry) =>
   && entry.provider === 'deepseek'
   && entry.model === 'deepseek-chat'
   && entry.reasoningEffort === 'high'))
+
+// Existing callbacks must see edits without a new apply() or a Session event.
+{
+  assert.equal(projection.wire.view(state).level, 'recommended')
+  updateSettings({ turnsSoft: 25, stepsSoft: 700, handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
+  const view = projection.wire.view(state)
+  assert.equal(view.level, 'watch')
+  assert.equal(view.handoffPrompt, 'Continue at {step}')
+  assert.equal(view.autoOpenNewSession, false)
+  assert.match(policySection.text(), /recommended at turn 25, step 700/)
+  assert.match(pressureContext.text({ agent: { session } }), /level: watch/)
+
+  updateSettings({ autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off', concludeTurn: false })
+  assert.match(policySection.text(), /autoHandoff: false/)
+  assert.match(pressureContext.text({ agent: { session } }), /autoHandoff: false/)
+  assert.match(command.input.hint, /instruction/)
+  const manual = await tool.execute(
+    { summary: 'manual handoff', nextPrompt: 'continue', forceNew: true },
+    { agent: { session }, signal: new AbortController().signal, concludeTurn: () => assert.fail('concludeTurn disabled') },
+  )
+  assert.equal(dirname(manual.handoffPath), join(temp, 'custom'))
+  assert.equal(manual.transcriptPath, null)
+  assert.equal(manual.subagents.available, false)
+  assert.match(promptedRequest.content[0].text, /You are taking over a session/)
+  updateSettings(defaults)
+  assert.equal(policySection.text(), policy)
+  assert.match(command.input.hint, /续接指令/)
+}
 
 // /handoff: immediate handoff from a command, optional provider/model and
 // continuation instruction.

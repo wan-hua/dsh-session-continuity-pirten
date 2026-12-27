@@ -41,7 +41,7 @@
         transcriptMaxChars: 120000
         # Include model reasoning blocks (usually noisy; default off).
         transcriptReasoning: false
-        # Include tool call arguments and tool results (the useful evidence).
+        # Include tool results. The transcript always records tool call arguments.
         transcriptToolOutput: true
         # Snapshot the session's subagents at handoff time: off = ignore them,
         # keep = document only, interrupt = also stop the ones still running.
