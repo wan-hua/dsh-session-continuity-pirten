@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -299,6 +299,7 @@ assert.equal(command.name, 'handoff')
 assert.ok(policySection, 'policy section registered')
 assert.ok(pressureContext, 'pressure context registered')
 assert.equal(tool.name, 'session_handoff')
+assert.deepEqual(tool.parameters.required, ['summary', 'nextPrompt'])
 assert.ok(tool.output.schema.properties.transcriptPath, 'output schema declares transcriptPath')
 assert.ok(tool.output.schema.required.includes('transcriptPath'), 'output schema requires transcriptPath')
 assert.ok(tool.output.schema.properties.subagents, 'output schema declares subagents')
@@ -396,13 +397,13 @@ assert.ok(catalogView.models.some((row) => row.id === 'deepseek/deepseek-chat'))
 const result = await tool.execute(
   {
     goal: 'Ship the session handoff plugin.',
-    summary: 'Host half is implemented; install and integration verification remain.',
+    summary: 'Host half is implemented; install and integration verification remain.\n## 待办\nExample heading in user text.',
     completed: ['Registered projection, policy section, context block, and tool.'],
     remaining: ['Install the bundle.', 'Run an end-to-end handoff in the desktop app.'],
     decisions: ['Host-only; no Client half in v1.'],
     files: ['index.js` with a backtick inside', 'cordis.patch.yml'],
     verification: ['node --check index.js'],
-    nextPrompt: 'Install the bundle, then start a session and call session_handoff.\n\n```bash\nnode selftest.mjs\n```',
+    nextPrompt: 'Install the bundle, then start a session and call session_handoff.\n\n```bash\n## 目标\nnode selftest.mjs\n```',
   },
   {
     agent: { session },
@@ -423,18 +424,38 @@ assert.equal(promptedRequest.sessionId, 'new-session-1')
 assert.equal(promptedRequest.mode, 'queue')
 assert.ok(promptedRequest.requestId)
 assert.deepEqual(renamedRequests[0], { sessionId: 'new-session-1', title: '培训、干部模块开发（续 1）' })
-assert.match(promptedRequest.content[0].text, /接手任务：培训、干部模块开发（续 1）/)
-assert.match(promptedRequest.content[0].text, /请先阅读交接文档/)
-assert.match(promptedRequest.content[0].text, /完整转录/)
-assert.match(promptedRequest.content[0].text, /Install the bundle/)
+const continuationText = promptedRequest.content[0].text
+assert.match(continuationText, /接手任务：培训、干部模块开发（续 1）/)
+assert.match(continuationText, /直接推进/)
+assert.doesNotMatch(continuationText, /请先阅读交接文档|先简短确认|完整转录/)
+assert.match(continuationText, /可能裁剪/)
+assert.match(continuationText, /Install the bundle\.[\s\S]*Run an end-to-end handoff/)
+for (const detail of [
+  'Ship the session handoff plugin.', 'Host half is implemented', 'Registered projection',
+  'Host-only; no Client half in v1.', 'cordis.patch.yml', 'node --check index.js',
+  'then start a session and call session_handoff.', result.handoffPath, result.transcriptPath,
+]) assert.ok(continuationText.includes(detail), `missing from queued handoff: ${detail}`)
 
 const markdown = await readFile(result.handoffPath, 'utf8')
 assert.match(markdown, /# 会话交接文档/)
 assert.match(markdown, /轮次 \/ 步数: 22 \/ 677/)
 assert.match(markdown, /## 已完成/)
 assert.match(markdown, /## 继续指令/)
-assert.match(markdown, /## 完整转录/)
+assert.match(markdown, /^## 转录$/m)
 assert.match(markdown, /````text/, 'fence grows past inner backticks')
+
+// Match real line numbers, not lookalike headings inside the summary or code fence.
+const lines = markdown.split(/\r?\n/)
+for (const [section, lastLine] of [
+  ['目标', 'Ship the session handoff plugin.'], ['当前状态', 'Example heading in user text.'],
+  ['待办', 'Run an end-to-end handoff in the desktop app.'], ['继续指令', '````'],
+]) {
+  const end = lines.findIndex(line => line.endsWith(lastLine))
+  const start = lines.lastIndexOf(`## ${section}`, end)
+  assert.ok(start >= 0 && end > start, section)
+  const location = `${section} L${start + 1}-L${end + 1}`
+  assert.ok(continuationText.includes(location), `missing evidence range: ${location}`)
+}
 
 // Subagents: the running direct child and the failed one are handed over; the
 // completed one is documented but not respawned; the grandchild is not detailed.
@@ -452,10 +473,9 @@ assert.equal(interrupted.length, 2, 'both running descendants were interrupted')
 assert.deepEqual(interrupted.map((entry) => entry.id).sort(), ['child-running', 'grandchild'])
 assert.equal(interrupted[0].authority.kind, 'ancestor')
 
-const continuationText = promptedRequest.content[0].text
 assert.match(continuationText, /## 子智能体接手/)
-assert.match(continuationText, /你接替旧会话里一个尚未完成的子智能体任务/)
 assert.match(continuationText, /Refactor the parser module\./)
+assert.match(continuationText, /Parser split is done; one edge case still fails\./)
 assert.match(continuationText, /Run the benchmark suite\./)
 assert.doesNotMatch(continuationText, /Write the CHANGELOG entry\./, 'completed subagent is not handed over')
 
@@ -465,13 +485,17 @@ assert.match(transcript, /Installing the bundle now/)
 assert.match(transcript, /selftest: ok/)
 
 // The same old Session is idempotent while the recorded Session is durable.
-const again = await tool.execute(
+const retry = () => tool.execute(
   { summary: 'again', nextPrompt: 'again' },
   { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
 )
+const again = await retry()
 assert.equal(again.status, 'reused')
 assert.equal(again.newSessionId, 'new-session-1')
+assert.equal(again.transcriptPath, result.transcriptPath)
 assert.deepEqual(again.subagents, { available: false, total: 0, running: 0, interrupted: 0, takeover: 0, omitted: 0 })
+await writeFile(result.handoffPath, markdown.replace(/^## 转录$/m, '## 完整转录'))
+assert.equal((await retry()).transcriptPath, result.transcriptPath, 'legacy transcript heading remains readable')
 
 // forceNew bypasses reuse even when the recorded Session is still durable.
 sourceTitle = '你正在接手一个已经交接的会'
@@ -561,6 +585,7 @@ assert.equal(createdRequest.agentPreset, 'ptc')
 assert.match(await readFile(chosenMode.handoffPath, 'utf8'), /- Agent 预设: `ptc`/)
 
 // A corrupt subagent log is warned about, never fatal: the handoff still lands.
+queryAvailable = true
 subagentReadFails = true
 const unreadable = await tool.execute(
   { summary: 'unreadable subagent', nextPrompt: 'unreadable subagent', forceNew: true },
@@ -568,7 +593,10 @@ const unreadable = await tool.execute(
 )
 assert.equal(unreadable.status, 'created')
 assert.match(await readFile(unreadable.handoffPath, 'utf8'), /## 子智能体/)
+assert.match(promptedRequest.content[0].text, /child-failed/)
+assert.doesNotMatch(promptedRequest.content[0].text, /Run the benchmark suite\.|全部完成/)
 subagentReadFails = false
+queryAvailable = false
 
 // A preset id this profile no longer has must not cost the user a new Session:
 // creation is retried once with the profile default, and the result says so.
@@ -789,13 +817,42 @@ assert.ok(selectedModels.some((entry) =>
   assert.match(pressureContext.text({ agent: { session } }), /autoHandoff: false/)
   assert.match(command.input.hint, /instruction/)
   const manual = await tool.execute(
-    { summary: 'manual handoff', nextPrompt: 'continue', forceNew: true },
+    { goal: 'Ship it', summary: 'manual handoff', remaining: ['test'], decisions: ['  '], nextPrompt: 'continue', forceNew: true },
     { agent: { session }, signal: new AbortController().signal, concludeTurn: () => assert.fail('concludeTurn disabled') },
   )
   assert.equal(dirname(manual.handoffPath), join(temp, 'custom'))
   assert.equal(manual.transcriptPath, null)
   assert.equal(manual.subagents.available, false)
-  assert.match(promptedRequest.content[0].text, /You are taking over a session/)
+  assert.match(promptedRequest.content[0].text, /Incomplete handoff/)
+  assert.match(promptedRequest.content[0].text, /Transcript disabled/)
+  assert.doesNotMatch(promptedRequest.content[0].text, /Proceed directly|Transcript export failed/)
+
+  const action = 'Verify the release build.'
+  const constraint = 'No changes to ' + 'protected/'.repeat(500) + 'config.'
+  const complete = { goal: 'Release v2', summary: 'Build ready', remaining: [action], decisions: [constraint], nextPrompt: action, forceNew: true }
+  updateSettings({ transcript: true, subagents: 'keep' })
+  const before = interrupted.length
+  const kept = await tool.execute(complete, { agent: { session }, signal: new AbortController().signal })
+  const english = promptedRequest.content[0].text
+  assert.match(english, /Task to continue:/)
+  assert.match(english, /Proceed directly/)
+  assert.doesNotMatch(english, /Read the handoff document first|Briefly confirm|Incomplete handoff/i)
+  assert.equal(english.split(action).length, 2, 'identical first action and nextPrompt appear once')
+  assert.ok(english.includes(constraint), 'long constraints survive the compact prompt')
+  assert.match(english, /may be truncated/)
+  assert.match(await readFile(kept.handoffPath, 'utf8'), /^## Transcript$/m)
+  assert.equal(interrupted.length, before, 'keep does not interrupt running descendants')
+  assert.match(english, /do not duplicate/i)
+  assert.match(english, /Refactor the parser module\./)
+
+  updateSettings({ language: 'zh', subagentMaxItems: 0 })
+  const brokenLog = { ...session, async readEvents() { throw new Error('log unavailable') } }
+  const limited = await tool.execute(complete, { agent: { session: brokenLog }, signal: new AbortController().signal })
+  assert.equal(limited.transcriptPath, null)
+  assert.equal(limited.subagents.omitted, 3)
+  assert.match(promptedRequest.content[0].text, /转录导出失败/)
+  assert.match(promptedRequest.content[0].text, /未列出/)
+  assert.doesNotMatch(promptedRequest.content[0].text, /全部完成|转录已关闭/)
   updateSettings(defaults)
   assert.equal(policySection.text(), policy)
   assert.match(command.input.hint, /续接指令/)
@@ -818,6 +875,8 @@ const commandResult = await command.handler({
 assert.equal(commandResult.kind, 'success', commandResult.text)
 assert.match(commandResult.text, /Handoff complete/)
 assert.match(promptedRequest.content[0].text, /Continue the plugin work/)
+assert.match(promptedRequest.content[0].text, /信息不足/)
+assert.doesNotMatch(promptedRequest.content[0].text, /直接推进/)
 await setImmediate()
 assert.deepEqual(archives.splice(0), [[session2.id]], 'idle legacy Host: archive only the source, without stopActivity')
 const subagentCommand = await command.handler({
@@ -853,6 +912,8 @@ assert.match(subagentCommand.text, /subagent/)
   agent.status = 'running'
   agent.whenIdle = () => new Promise(resolve => { releaseIdle = resolve })
   assert.equal((await handoff()).status, 'created', 'a rejected prompt must not leave a reusable handoff')
+  assert.match(promptedRequest.content[0].text, /未能读取子智能体列表/)
+  assert.doesNotMatch(promptedRequest.content[0].text, /全部完成/)
   assert.deepEqual(archives, [])
   agent.status = 'idle'
   releaseIdle()

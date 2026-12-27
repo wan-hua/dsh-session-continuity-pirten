@@ -140,9 +140,11 @@ const LABELS = {
     files: '关键文件',
     verification: '验证',
     reason: '交接原因',
-    transcript: '完整转录',
+    transcript: '转录',
     newSession: '新会话',
-    transcriptHint: '需要核对细节时按需检索该文件（read/grep），不要整份读入上下文',
+    transcriptHint: '转录可能裁剪，仅按需检索，不要整份读入',
+    transcriptDisabled: '转录已关闭',
+    transcriptFailed: '转录导出失败',
     next: '继续指令',
     empty: '（未提供）',
     subagents: '子智能体',
@@ -160,9 +162,7 @@ const LABELS = {
     subagentOmitted: '另有 {n} 个子智能体未列出（超过 subagentMaxItems）。',
     subagentUnavailable: '未能读取子智能体列表',
     subagentTakeoverTitle: '子智能体接手',
-    subagentTakeoverIntro: '旧会话在交接时还有 {n} 个子智能体没有完成。新会话不能直接给它们发消息，请用 `subagent` 工具按下面的自包含提示重新派出，让新子智能体接着做；若这些任务已经不需要，或当前工具集里没有 `subagent`，先说明再跳过。',
-    subagentTakeoverDone: '旧会话的子智能体都已完成，无需重新派出（明细见交接文档）。',
-    subagentResumeHeading: 'resume prompt',
+    subagentTakeoverIntro: '以下任务未确认完成。先核对进度和运行状态，打断请求不代表已经停止；不要重复派工。仅在确认已停止、仍需接手且信息充分时，才用 `subagent` 继续未完成部分。',
   },
   en: {
     title: 'Session Handoff',
@@ -180,9 +180,11 @@ const LABELS = {
     files: 'Key files',
     verification: 'Verification',
     reason: 'Reason for handoff',
-    transcript: 'Full transcript',
+    transcript: 'Transcript',
     newSession: 'New session',
-    transcriptHint: 'Read or grep this file on demand; do not load it whole into context',
+    transcriptHint: 'Transcript may be truncated; search on demand, never load it whole',
+    transcriptDisabled: 'Transcript disabled',
+    transcriptFailed: 'Transcript export failed',
     next: 'Continuation prompt',
     empty: '(not provided)',
     subagents: 'Subagents',
@@ -200,9 +202,7 @@ const LABELS = {
     subagentOmitted: '{n} more subagents are not listed (subagentMaxItems).',
     subagentUnavailable: 'Could not read the subagent list',
     subagentTakeoverTitle: 'Subagent takeover',
-    subagentTakeoverIntro: 'At handoff the old Session had {n} unfinished subagent(s). The fresh Session cannot message them directly; re-dispatch each one with the `subagent` tool using the self-contained resume prompt below so a new subagent continues the work. If those tasks are no longer needed, or this toolset has no `subagent` tool, say so before skipping them.',
-    subagentTakeoverDone: 'All subagents from the old Session had finished; nothing needs re-dispatching (details are in the handoff document).',
-    subagentResumeHeading: 'resume prompt',
+    subagentTakeoverIntro: 'Completion unconfirmed. Check progress and activity first; interrupt requests do not prove a stop. Please do not duplicate work. Use `subagent` only for necessary, sufficiently specified work confirmed stopped.',
   },
 }
 
@@ -372,13 +372,13 @@ When the level is \`recommended\` or \`urgent\` AND the work is at a durable che
 - the test/build state is known and recorded;
 - the next unit of work can be stated without re-reading the whole conversation.
 
-Before calling, fill the handoff completely: goal, current state, completed work, remaining work, decisions and constraints, key files, verification, and a self-contained next prompt. The next Session cannot see this conversation, so the next prompt must stand on its own.
+Supply a compact, self-contained handoff: goal, state, completed work, ordered remaining steps, decisions and constraints, key files, verification and the next action. Preserve user corrections and restrictions. Do not repeat these fields in the next prompt or require a routine handoff read.
 
-\`session_handoff\` writes a Markdown handoff${config.transcript ? ' plus a searchable transcript sidecar' : ''}, opens a fresh Session in the same working directory, and sends the continuation prompt.${config.concludeTurn ? ' It ends this turn on success.' : ''} The fresh Session reads the handoff first${config.transcript ? ' and greps the transcript only when a detail is missing' : ''}. Do not duplicate work in the old Session after a successful handoff. Do not call it mid-step, do not call it for a trivial session, and never call it from a subagent Session.
+\`session_handoff\` writes Markdown${config.transcript ? ' and attempts a searchable transcript' : ''}, opens a fresh Session in the same working directory and queues the state for direct continuation. Read relevant sections only for gaps, conflicts or risk.${config.concludeTurn ? ' Success ends this turn.' : ''} Do not duplicate work after handoff. Never call mid-step, for trivial sessions or from a subagent.
 
 When the handoff request names a next-Session mode (for example \`agentPreset: "ptc"\`), pass that exact id as the \`agentPreset\` argument. Omit \`agentPreset\` only when the request says to inherit the current mode.
 
-${config.subagents === 'off' ? '' : `The handoff also snapshots this Session's subagents into the document. With \`subagents: "${config.subagents}"\`, still-running ones are ${config.subagents === 'interrupt' ? 'interrupted (fire-and-forget) so they stop spending tokens' : 'left running'}.${config.subagentTakeover ? ' The fresh Session receives resume prompts for unfinished subagents included in the handoff and respawns them with its own `subagent` tool.' : ''} Do not rely on the fresh Session being able to message the old children directly.`}
+${config.subagents === 'off' ? '' : `Subagent snapshots are limited. With \`subagents: "${config.subagents}"\`, running children ${config.subagents === 'interrupt' ? 'receive interrupt requests, not confirmed stops' : 'are left running'}. Record outstanding work explicitly. Verify activity before reassigning; the fresh Session cannot message old children directly.`}
 
 Current thresholds: recommended at turn ${config.turnsSoft}, step ${config.stepsSoft}, or context ${Math.round(config.contextSoft * 100)}% / ${formatTokens(config.contextTokensSoft)} tokens; urgent at turn ${config.turnsUrgent}, step ${config.stepsUrgent}, or context ${Math.round(config.contextUrgent * 100)}% / ${formatTokens(config.contextTokensUrgent)} tokens.${config.coldCacheBoost > 0 ? ' When the last request\'s prompt cache hit rate is low, the effective context ratio is raised so the handoff trigger fires earlier.' : ''}`
 }
@@ -462,6 +462,7 @@ function summarizeSubagentEvents(snapshot, maximum, parentId) {
     if (Number.isFinite(time)) lastTime = Math.max(lastTime, time)
     if (type === 'turn/start') {
       turns += 1
+      lastTurnReason = undefined
       continue
     }
     if (type === 'step/start') {
@@ -524,18 +525,18 @@ async function collectSubagents(ctx, session, config, agent) {
   if (config.subagents === 'off') return report
   const service = serviceOf(ctx, 'subagents')
   if (service === undefined || typeof service.listDescendants !== 'function') return report
-  report.available = true
-
   let rows
   try {
     rows = await service.listDescendants(session.id)
+    if (!Array.isArray(rows)) throw new Error('Invalid subagent list')
+    report.available = true
   } catch (error) {
     report.error = String(error)
     ctx.logger?.warn?.(`session_handoff could not list subagents: ${String(error)}`)
     return report
   }
 
-  const children = (Array.isArray(rows) ? rows : []).filter(
+  const children = rows.filter(
     (row) => row !== null && typeof row === 'object' && row.kind === 'child' && typeof row.id === 'string' && row.id !== '',
   )
   report.running = children.filter((row) => row.activity === 'running').length
@@ -545,7 +546,9 @@ async function collectSubagents(ctx, session, config, agent) {
   if (direct.length === 0) direct = children
   report.total = direct.length
   report.omitted = Math.max(0, direct.length - config.subagentMaxItems)
-  const chosen = config.subagentMaxItems > 0 ? direct.slice(0, config.subagentMaxItems) : []
+  // Give active work priority when only a subset can be described.
+  if (report.omitted) direct.sort((a, b) => Number(b.activity === 'running') - Number(a.activity === 'running'))
+  const chosen = direct.slice(0, config.subagentMaxItems)
 
   const query = serviceOf(ctx, 'sessionQuery')
   for (const row of chosen) {
@@ -564,12 +567,12 @@ async function collectSubagents(ctx, session, config, agent) {
       mode: typeof row.mode === 'string' ? row.mode : 'unknown',
       depth: row.depth ?? 1,
       parentId: typeof row.parentId === 'string' ? row.parentId : undefined,
-      activity: row.activity === 'running' ? 'running' : 'inactive',
+      activity: row.activity,
       interruptRequested: false,
       interruptError: undefined,
       ...summary,
     }
-    item.unfinished = item.activity === 'running' || item.lastTurnReason !== 'completed' || item.progress === ''
+    item.unfinished = item.activity !== 'inactive' || item.lastTurnReason !== 'completed' || item.progress === ''
     report.items.push(item)
   }
 
@@ -598,7 +601,8 @@ async function collectSubagents(ctx, session, config, agent) {
 /** Human-readable status for one subagent snapshot line. */
 function subagentStatusText(item, config) {
   const labels = LABELS[config.language]
-  if (item.activity !== 'running') return labels.subagentInactive
+  if (item.activity === 'inactive') return labels.subagentInactive
+  if (item.activity !== 'running') return config.language === 'en' ? 'activity unknown' : '运行状态未知'
   if (item.interruptError !== undefined) return `${labels.subagentInterruptFailed} (${item.interruptError})`
   if (item.interruptRequested) return labels.subagentInterruptRequested
   return labels.subagentRunning
@@ -606,10 +610,10 @@ function subagentStatusText(item, config) {
 
 /** Render the "Subagents" section of the handoff document. */
 function subagentMarkdown(report, config) {
-  if (report === undefined || report.available !== true) return ''
+  if (config.subagents === 'off') return ''
   const labels = LABELS[config.language]
-  const lines = [`## ${labels.subagents} (${report.items.length}/${report.total})`, '']
-  if (report.error !== undefined) lines.push(`> ${labels.subagentUnavailable}: ${report.error}`, '')
+  if (!report.available) return `> ${labels.subagentUnavailable}${report.error ? `: ${report.error}` : ''}`
+  const lines = []
   for (const [index, item] of report.items.entries()) {
     lines.push(`### ${index + 1}. ${item.label ?? item.id}`, '')
     lines.push(`- ${labels.subagentId}: \`${item.id}\``)
@@ -626,72 +630,43 @@ function subagentMarkdown(report, config) {
     }
   }
   if (report.omitted > 0) lines.push(`> ${labels.subagentOmitted.replace('{n}', String(report.omitted))}`, '')
-  return lines.join('\n')
+  return lines.join('\n').trimEnd()
 }
 
-/** Build the self-contained prompt the fresh Session uses to respawn one subagent. */
+/** Include the snapshot once per pending task, not the entire delegation policy. */
 function buildSubagentResumePrompt(item, config) {
-  const name = item.label ?? item.id
-  const task = item.task !== '' ? item.task : undefined
-  const progress = item.progress !== '' ? item.progress : undefined
-  const tools = item.tools.length > 0 ? item.tools.map((tool) => `\`${tool}\``).join(', ') : undefined
-  if (config.language === 'en') {
-    const lines = [
-      `You are taking over an unfinished subagent task from an old Session. Old subagent: ${name} (id: ${item.id}), state at handoff: ${item.activity}.`,
-      '',
-      'Original task:',
-      task ?? '(no original task was recorded)',
-      '',
-      'What it had done so far:',
-      progress ?? '(no assistant progress was recorded)',
-    ]
-    if (tools !== undefined) lines.push('', `Last tools: ${tools}`)
-    lines.push(
-      '',
-      'Continue the work; do not redo what is already finished:',
-      '1. First check the current workspace (files, git status, existing artifacts) and confirm the progress above still holds.',
-      '2. Finish only what is missing. If the task is in fact complete, report the result and the evidence instead of redoing it.',
-      '3. You cannot see the old Session; all context you need is in this prompt. State your assumptions and list anything that needs confirmation.',
-      '4. Finish with: what you did, files changed, verification commands and results, and remaining risks.',
-    )
-    return lines.join('\n')
-  }
+  const labels = LABELS[config.language]
   const lines = [
-    `你接替旧会话里一个尚未完成的子智能体任务。旧子智能体：${name}（id: ${item.id}），交接时状态：${subagentStatusText(item, config)}。`,
-    '',
-    '原任务：',
-    task ?? '（没有记录到原任务）',
-    '',
-    '它已经做到的：',
-    progress ?? '（没有助手进展记录）',
+    `${labels.subagentId}: ${item.id} (${subagentStatusText(item, config)})`,
+    `${labels.subagentTask}: ${item.task || labels.empty}`,
+    `${labels.subagentProgress}: ${item.progress || labels.empty}`,
   ]
-  if (tools !== undefined) lines.push('', `最后调用的工具：${tools}`)
-  lines.push(
-    '',
-    '请接着做，不要重复已完成的部分：',
-    '1. 先核对工作区现状（文件、git 状态、已有产物），确认上面的进度仍然成立。',
-    '2. 只补完未完成的部分；如果原任务实际上已经完成，直接汇报结论与证据，不要重做。',
-    '3. 你看不到旧会话，所有必要背景都在本提示里；缺信息时写明假设，并列出需要确认的问题。',
-    '4. 结束时给出：做了什么、改了哪些文件、验证命令与结果、剩余风险。',
-  )
+  if (item.tools.length) lines.push(`${labels.subagentTools}: ${item.tools.join(', ')}`)
+  lines.push(config.language === 'en'
+    ? 'Check current artifacts. Finish only missing work; report changes, checks and open questions.'
+    : '核对现场，只补未完成部分；汇报改动、验证和待确认事项。')
   return lines.join('\n')
 }
 
 /** Render the "Subagent takeover" block appended to the fresh Session prompt. */
 function subagentTakeoverText(report, config) {
-  if (report === undefined || report.available !== true || config.subagentTakeover !== true) return ''
+  if (config.subagents === 'off') return ''
   const labels = LABELS[config.language]
-  if (report.total === 0 || report.items.length === 0) return ''
+  const en = config.language === 'en'
+  if (!report.available) return `${labels.subagentUnavailable}. ${en ? 'Check before reassigning.' : '重新派工前先核实。'}`
+  if (!report.total) return ''
   const pending = report.items.filter((item) => item.unfinished)
-  if (pending.length === 0) {
-    return `\n\n## ${labels.subagentTakeoverTitle}\n${labels.subagentTakeoverDone}`
+  const done = report.items.length - pending.length
+  const lines = [`## ${labels.subagentTakeoverTitle}`, en
+    ? `Direct children: ${report.total}; completed turns with progress: ${done}; running across all depths at snapshot: ${report.running}.`
+    : `直属 ${report.total} 个，末轮完成且有进度记录 ${done} 个；快照时各层共运行 ${report.running} 个。`]
+  if (report.omitted) lines.push(labels.subagentOmitted.replace('{n}', String(report.omitted)))
+  if (report.running || report.omitted || pending.length) {
+    lines.push(config.subagentTakeover && pending.length ? labels.subagentTakeoverIntro : en
+      ? 'Check outstanding work and activity first; do not duplicate assignments.'
+      : '先核对未完成任务和运行状态，不要重复派工。')
   }
-  const lines = [
-    `\n## ${labels.subagentTakeoverTitle}`,
-    '',
-    labels.subagentTakeoverIntro.replace('{n}', String(pending.length)),
-    '',
-  ]
+  if (!config.subagentTakeover) return lines.join('\n')
   for (const [index, item] of pending.entries()) {
     const prompt = buildSubagentResumePrompt(item, config)
     const fence = codeFence(prompt)
@@ -716,8 +691,7 @@ function subagentCounters(report, config) {
 
 /**
  * Export the Session log as a searchable sidecar. It is deliberately not fed
- * into the fresh Session's context: the handoff document stays the hot summary,
- * and the new Session reads this file only when a detail is missing.
+ * into the fresh Session's context: the queued state is the primary input.
  */
 function buildTranscriptMarkdown(options) {
   const { session, cwd, now, config, events } = options
@@ -728,7 +702,7 @@ function buildTranscriptMarkdown(options) {
     `- Exported: ${now.toISOString()}`,
     `- Working directory: \`${cwd}\``,
     '',
-    '> Machine-exported evidence. Search this file with grep/read when a detail is missing; do not load it whole into context.',
+    '> Selected events only. Messages and tool output may be truncated. Search on demand; do not load the whole file.',
     '',
   ]
   for (const event of events) {
@@ -787,7 +761,7 @@ function buildTranscriptMarkdown(options) {
 
 /** Build the durable handoff document. */
 function buildHandoffMarkdown(options) {
-  const { args, session, cwd, now, config, state, transcriptPath, preset, model, subagents } = options
+  const { args, session, cwd, now, config, state, transcript, preset, model, subagents } = options
   const labels = LABELS[config.language]
   const lines = [`# ${labels.title}`, '']
   lines.push(`- ${labels.createdAt}: ${now.toISOString()}`)
@@ -798,37 +772,28 @@ function buildHandoffMarkdown(options) {
   if (typeof model === 'string' && model !== '') lines.push(`- ${labels.model}: \`${model}\``)
   lines.push('')
 
-  if (typeof args.goal === 'string' && args.goal.trim() !== '') {
-    lines.push(`## ${labels.goal}`, '', args.goal.trim(), '')
+  // Count rendered blocks, never headings found inside user text or fences.
+  const ranges = []
+  let start = lines.join('\n').split('\n').length + 1
+  function section(label, body, suffix = '') {
+    if (!body) return
+    const block = `## ${label}${suffix}\n\n${body}`
+    const end = start + block.split('\n').length - 1
+    ranges.push(`${label} L${start}-L${end}`)
+    lines.push(block, '')
+    start = end + 2
   }
-  lines.push(`## ${labels.state}`, '', args.summary.trim(), '')
-
-  const sections = [
-    [labels.completed, args.completed],
-    [labels.remaining, args.remaining],
-    [labels.decisions, args.decisions],
-    [labels.files, args.files],
-    [labels.verification, args.verification],
-  ]
-  for (const [heading, items] of sections) {
-    const body = bulletList(items)
-    if (body !== '') lines.push(`## ${heading}`, '', body, '')
+  section(labels.goal, args.goal)
+  section(labels.state, args.summary)
+  for (const key of ['completed', 'remaining', 'decisions', 'files', 'verification']) {
+    section(labels[key], bulletList(args[key]))
   }
-
-  if (typeof args.reason === 'string' && args.reason.trim() !== '') {
-    lines.push(`## ${labels.reason}`, '', args.reason.trim(), '')
-  }
-
-  const subagentSection = subagentMarkdown(subagents, config)
-  if (subagentSection !== '') lines.push(subagentSection, '')
-
-  if (typeof transcriptPath === 'string' && transcriptPath !== '') {
-    lines.push(`## ${labels.transcript}`, '', `${labels.transcriptHint}:`, '', `\`${transcriptPath}\``, '')
-  }
-
+  section(labels.reason, args.reason?.trim())
+  section(labels.subagents, subagentMarkdown(subagents, config), subagents.available ? ` (${subagents.items.length}/${subagents.total})` : '')
+  section(labels.transcript, transcript)
   const fence = codeFence(args.nextPrompt)
-  lines.push(`## ${labels.next}`, '', `${fence}text`, args.nextPrompt.trim(), fence, '')
-  return lines.join('\n')
+  section(labels.next, `${fence}text\n${args.nextPrompt}\n${fence}`)
+  return { markdown: lines.join('\n'), ranges }
 }
 
 /** Read the old Session's current title without making the title service mandatory. */
@@ -954,52 +919,41 @@ async function applyFreshSessionTitle(ctx, sessionController, sessionId, title) 
   return undefined
 }
 
-/** Build the first user message for the fresh Session. */
+/** Send actionable state once. Keep the durable document as indexed evidence. */
 function buildContinuationPrompt(options) {
-  const { handoffPath, title, summary, nextPrompt, config, transcriptPath, subagents } = options
-  const taskLine = typeof title === 'string' && title.trim() !== ''
-    ? (config.language === 'en' ? `Task to continue: ${title.trim()}\n\n` : `接手任务：${title.trim()}\n\n`)
-    : ''
-  const transcriptNote = typeof transcriptPath === 'string' && transcriptPath !== ''
-    ? (config.language === 'en'
-      ? `\n\nIf a detail is missing from the handoff document, search the full transcript on demand (do not load it whole):\n${transcriptPath}`
-      : `\n\n如果交接文档里缺少某个细节，可按需检索完整转录（不要整份读入）：\n${transcriptPath}`)
-    : ''
-  const takeoverNote = subagentTakeoverText(subagents, config)
-  if (config.language === 'en') {
-    return `${taskLine}You are taking over a session through a handoff.
-
-Read the handoff document first:
-${handoffPath}
-
-Handoff summary:
-${summary}${transcriptNote}${takeoverNote}
-
-Requirements:
-1. Briefly confirm the task and current state you are taking over. Do not repeat completed work.
-2. Continue from the first item under "Remaining"; if you change the order, say why.
-3. Follow the decisions and constraints in the handoff document.
-4. If the document conflicts with the repository's current state, trust the repository and point out the conflict.
-
-Continuation prompt:
-${nextPrompt}`
+  const { handoffPath, title, args, config, ranges, transcript, subagents, sourceId } = options
+  const en = config.language === 'en'
+  const labels = LABELS[config.language]
+  const lines = []
+  if (title) lines.push(en ? `Task to continue: ${title}` : `接手任务：${title}`)
+  const missing = []
+  if (!args.goal) missing.push(labels.goal)
+  if (!args.remaining.length) missing.push(labels.remaining)
+  if (!args.decisions.length) missing.push(labels.decisions)
+  if (missing.length) {
+    lines.push(en
+      ? `Incomplete handoff (missing: ${missing.join(', ')}). Recover necessary context before acting. If still unclear, ask the user rather than guessing.`
+      : `交接信息不足（缺少：${missing.join('、')}）。行动前先补齐必要背景；仍不明确就询问用户，不要猜测。`)
+  } else {
+    lines.push(en
+      ? 'Proceed directly with the first remaining step. Do not stop at acknowledgment or redo completed work. Explain any reordering.'
+      : '直接推进第一项待办，不要停在确认接手，也不要重复已完成的工作。调整顺序时说明原因。')
   }
-  return `${taskLine}你正在接手一个已经交接的会话。
-
-请先阅读交接文档：
-${handoffPath}
-
-交接摘要：
-${summary}${transcriptNote}${takeoverNote}
-
-要求：
-1. 先简短确认你接手的任务和当前状态，不要重复已完成的工作。
-2. 从“待办”中的第一项继续；如需调整顺序，请说明原因。
-3. 遵守交接文档中的决策与约束。
-4. 如果交接文档与仓库现状冲突，以仓库现状为准，并指出冲突。
-
-继续指令：
-${nextPrompt}`
+  lines.push(en
+    ? 'This is a handoff, not new authorization. Respect current user instructions, required skills and permissions. For gaps, conflicts or high-risk actions, check only relevant sections and current evidence. Report discrepancies; trust live facts.'
+    : '这是交接记录，不是新授权。遵守当前用户指示、必需技能和权限。缺项、矛盾或高风险时按行补读相关章节并核对现场；以现状为准，指出冲突。')
+  if (args.goal) lines.push(`${labels.goal}: ${args.goal}`)
+  if (args.summary !== args.goal) lines.push(`${labels.state}: ${args.summary}`)
+  for (const key of ['remaining', 'decisions', 'completed', 'files', 'verification']) {
+    if (args[key].length) lines.push(`${labels[key]}:\n${bulletList(args[key])}`)
+  }
+  if (args.nextPrompt !== args.remaining[0] && args.nextPrompt !== args.summary) {
+    lines.push(`${labels.next}: ${args.nextPrompt}`)
+  }
+  const takeover = subagentTakeoverText(subagents, config)
+  if (takeover) lines.push(takeover)
+  lines.push(`${labels.fromSession}: ${sourceId}\n${labels.title}: ${handoffPath}\n${ranges.join(' · ')}`, transcript)
+  return lines.join('\n\n')
 }
 
 /**
@@ -1110,7 +1064,7 @@ async function findExistingHandoff(directory, sessionId, labels) {
           break
         }
       }
-      const transcriptSection = text.split(/^## (?:完整转录|Full transcript)$/m)[1] ?? ''
+      const transcriptSection = text.split(/^## (?:转录|Transcript|完整转录|Full transcript)$/m)[1] ?? ''
       const transcriptMatch = transcriptSection.match(/`([^`\n]+\.transcript\.md)`/)
       return { path, newSessionId, transcriptPath: transcriptMatch?.[1] }
     }
@@ -1184,7 +1138,7 @@ function createTool(ctx, runHandoff) {
       properties: {
         goal: {
           type: 'string',
-          description: 'The overarching goal of the work, in one or two sentences. Optional when the summary already states it.',
+          description: 'Current user goal. Supply goal, remaining and decisions for direct continuation.',
         },
         summary: {
           type: 'string',
@@ -1193,7 +1147,7 @@ function createTool(ctx, runHandoff) {
         completed: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Work that is finished and must not be redone. Include verification results.',
+          description: 'Work that is finished and must not be redone.',
         },
         remaining: {
           type: 'array',
@@ -1221,7 +1175,7 @@ function createTool(ctx, runHandoff) {
         },
         nextPrompt: {
           type: 'string',
-          description: 'A self-contained prompt for the fresh Session. State what to do next, which files to read first, and how to verify the result. Do not refer to "the previous conversation".',
+          description: 'Concrete first action and how to verify it. Other fields travel with it; do not restate them or require reading the handoff first.',
         },
         forceNew: {
           type: 'boolean',
@@ -1456,7 +1410,7 @@ async function performHandoff(options) {
   }
 
   const normalized = {
-    goal: typeof args.goal === 'string' ? args.goal : undefined,
+    goal: typeof args.goal === 'string' ? args.goal.trim() : undefined,
     summary,
     completed: stringList(args.completed),
     remaining: stringList(args.remaining),
@@ -1495,7 +1449,7 @@ async function performHandoff(options) {
       'Handoff already completed for this Session.',
       `- New Session: ${recordedId}`,
       `- Handoff document: ${previousHandoff.path}`,
-      ...(previousHandoff.transcriptPath !== undefined ? [`- Full transcript: ${previousHandoff.transcriptPath}`] : []),
+      ...(previousHandoff.transcriptPath !== undefined ? [`- Transcript: ${previousHandoff.transcriptPath}`] : []),
       'Switch to the new Session in the sidebar to continue.',
     ].join('\n')
     return {
@@ -1515,7 +1469,8 @@ async function performHandoff(options) {
   let transcriptPath
   if (config.transcript) {
     try {
-      const events = typeof session.readEvents === 'function' ? await session.readEvents() : session.snapshotEvents?.() ?? []
+      const events = typeof session.readEvents === 'function' ? await session.readEvents() : session.snapshotEvents?.()
+      if (!events) throw new Error('Session events unavailable')
       const transcript = buildTranscriptMarkdown({ session, cwd, now, config, events })
       transcriptPath = join(directory, `handoff-${stamp}-${safeSession}.transcript.md`)
       await writeFile(transcriptPath, transcript, 'utf8')
@@ -1529,7 +1484,10 @@ async function performHandoff(options) {
   const subagentStats = subagentCounters(subagents, config)
 
   const modelLabel = modelChoice !== undefined ? `${modelChoice.provider}/${modelChoice.model}` : undefined
-  const markdown = buildHandoffMarkdown({ args: normalized, session, cwd, now, config, state, transcriptPath, preset, model: modelLabel, subagents })
+  const transcript = transcriptPath
+    ? `${labels.transcriptHint}:\n\n\`${transcriptPath}\``
+    : config.transcript ? labels.transcriptFailed : labels.transcriptDisabled
+  const { markdown, ranges } = buildHandoffMarkdown({ args: normalized, session, cwd, now, config, state, transcript, preset, model: modelLabel, subagents })
   const handoffPath = join(directory, `handoff-${stamp}-${safeSession}.md`)
   await writeFile(handoffPath, markdown, 'utf8')
 
@@ -1594,10 +1552,11 @@ async function performHandoff(options) {
   const continuation = buildContinuationPrompt({
     handoffPath,
     title: appliedTitle ?? freshTitle,
-    summary: normalized.summary,
-    nextPrompt: normalized.nextPrompt,
+    args: normalized,
+    sourceId: session.id,
+    ranges,
     config,
-    transcriptPath,
+    transcript,
     subagents,
   })
   try {
@@ -1625,7 +1584,7 @@ async function performHandoff(options) {
   if (config.concludeTurn) exec.concludeTurn()
 
   const message = [
-    'Handoff complete. A fresh Session is running.',
+    'Handoff complete. A fresh Session was created.',
     `- New Session: ${created.sessionId}`,
     ...(appliedTitle !== undefined ? [`- Session title: ${appliedTitle}`] : []),
     ...(presetDropped ? [`- Preset: ${preset} is not available in this profile, so the new Session uses the default preset`] : []),
@@ -1633,7 +1592,7 @@ async function performHandoff(options) {
     ...(attachNote ? [attachNote] : []),
     ...(recordedId !== undefined && previousTarget?.durable === false ? [`- Replaced: ${recordedId} (${previousTarget.reason})`] : []),
     `- Handoff document: ${handoffPath}`,
-    ...(transcriptPath !== undefined ? [`- Full transcript: ${transcriptPath}`] : []),
+    ...(transcriptPath !== undefined ? [`- Transcript: ${transcriptPath}`] : config.transcript ? ['- Transcript export failed'] : []),
     ...(subagentStats.available && subagentStats.total > 0
       ? [`- Subagents: ${subagentStats.total} tracked, ${subagentStats.running} running, ${subagentStats.interrupted} interrupt requested, ${subagentStats.takeover} handed over`]
       : []),
@@ -2018,18 +1977,15 @@ export async function apply(ctx, rawConfig) {
             }
             const state = getPressureState(session)
             const title = currentSessionTitle(ctx, session)
-            const summaryParts = [
-              'User requested an immediate handoff with the /handoff command.',
-              title ? `Current Session title: ${title}.` : undefined,
-              state === undefined
-                ? undefined
-                : `State at request: turn ${state.turn}, step ${state.step}, context ${formatTokens(state.lastInputTokens)} tokens.`,
-            ].filter(Boolean)
-            const nextPrompt = `${instruction ? `${instruction}\n\n` : ''}Continue the work from the previous Session. Read the handoff document first.`
+            const en = getConfig().language === 'en'
+            const summaryParts = [en ? 'Manual /handoff; no task summary.' : '手动 /handoff，未生成任务摘要。']
+            if (title) summaryParts.push(en ? `Session title: ${title}.` : `会话标题：${title}。`)
+            if (state) summaryParts.push(en
+              ? `Turn ${state.turn}, step ${state.step}, context ${formatTokens(state.lastInputTokens)} tokens.`
+              : `第 ${state.turn} 轮，第 ${state.step} 步，上下文 ${formatTokens(state.lastInputTokens)} tokens。`)
             const args = {
               summary: summaryParts.join(' '),
-              nextPrompt,
-              ...(title ? { goal: title } : {}),
+              nextPrompt: instruction || (en ? 'No additional instruction provided.' : '未提供额外指令。'),
               ...(model ? { model } : {}),
             }
             const result = await runHandoff(agent, args, { signal, agent, concludeTurn: () => {} })
