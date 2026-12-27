@@ -35,6 +35,8 @@
         autoHandoff: true
         # Let the Client half switch to the fresh Session automatically.
         autoOpenNewSession: true
+        # Archive the source Session once idle, without stopping any work.
+        autoArchiveOldSession: true
         # Also export a searchable transcript sidecar next to the handoff doc.
         transcript: true
         # Hard cap on the transcript size; the middle is elided when exceeded.

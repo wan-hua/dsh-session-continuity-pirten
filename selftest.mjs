@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { apply, Config } from './index.js'
 
 // The shipped patch has one flat config of simple scalars; no YAML dependency.
@@ -9,7 +10,8 @@ const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'ut
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 27)
+assert.equal(Object.keys(defaults).length, 28)
+assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
@@ -18,7 +20,8 @@ if (Config === undefined) {
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
   for (const [key, value] of Object.entries({
     turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
-    handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', transcriptMaxChars: 9999, subagents: 'other', subagentMaxItems: 51,
+    handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
+    subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
 }
 
@@ -800,19 +803,23 @@ assert.ok(selectedModels.some((entry) =>
 
 // /handoff: immediate handoff from a command, optional provider/model and
 // continuation instruction.
+const archives = []
+ctx.workspaceRegistry.archiveSession = async (...args) => { archives.push(args) }
 const session2 = {
   id: 'old-session-2',
   header: { ...session.header },
   snapshotEvents: () => session.snapshotEvents(),
 }
 const commandResult = await command.handler({
-  agent: { session: session2 },
+  agent: { session: session2, status: 'idle' },
   rawInput: 'deepseek/deepseek-chat Continue the plugin work',
   signal: new AbortController().signal,
 })
 assert.equal(commandResult.kind, 'success', commandResult.text)
 assert.match(commandResult.text, /Handoff complete/)
 assert.match(promptedRequest.content[0].text, /Continue the plugin work/)
+await setImmediate()
+assert.deepEqual(archives.splice(0), [[session2.id]], 'idle legacy Host: archive only the source, without stopActivity')
 const subagentCommand = await command.handler({
   agent: { session: { ...session2, id: 'child-1', header: { ...session2.header, origin: 'subagent' } } },
   rawInput: '',
@@ -821,10 +828,69 @@ const subagentCommand = await command.handler({
 assert.equal(subagentCommand.kind, 'error')
 assert.match(subagentCommand.text, /subagent/)
 
+// Only an accepted continuation earns an archive. The tool must return before
+// the source Agent can go idle, or the two would wait for each other forever.
+{
+  subagentAvailable = false
+  const agent = { session: { ...session, id: 'archive-source' }, status: 'idle' }
+  const handoff = (forceNew = false) => tool.execute(
+    { summary: 'archive', nextPrompt: 'continue', forceNew },
+    { agent, signal: new AbortController().signal, concludeTurn() {} },
+  )
+  const { create, prompt } = ctx.sessionController
+  ctx.sessionController.create = async () => { throw new Error('create failed') }
+  await assert.rejects(handoff(), /create failed/)
+  ctx.sessionController.create = create
+  ctx.sessionController.prompt = async () => { throw new Error('prompt refused') }
+  await assert.rejects(handoff(), /prompt refused/)
+  ctx.sessionController.prompt = async () => ({ accepted: false })
+  await assert.rejects(handoff(), /continuation prompt was rejected/)
+  ctx.sessionController.prompt = prompt
+  await setImmediate()
+  assert.deepEqual(archives, [])
+
+  let releaseIdle
+  agent.status = 'running'
+  agent.whenIdle = () => new Promise(resolve => { releaseIdle = resolve })
+  assert.equal((await handoff()).status, 'created', 'a rejected prompt must not leave a reusable handoff')
+  assert.deepEqual(archives, [])
+  agent.status = 'idle'
+  releaseIdle()
+  await setImmediate()
+  assert.deepEqual(archives.splice(0), [[agent.session.id]])
+
+  releaseIdle = undefined
+  agent.status = 'running'
+  assert.equal((await handoff(true)).status, 'created')
+  updateSettings({ autoArchiveOldSession: false })
+  agent.status = 'idle'
+  releaseIdle()
+  await setImmediate()
+  assert.deepEqual(archives, [], 'disabling archive while waiting cancels it')
+
+  delete agent.whenIdle
+  assert.equal((await handoff(true)).status, 'created')
+  updateSettings({ autoArchiveOldSession: true })
+  assert.equal((await handoff()).status, 'reused')
+  agent.status = 'running'
+  assert.equal((await handoff(true)).status, 'created')
+  await setImmediate()
+  assert.deepEqual(archives, [], 'no archive on reuse, when disabled, or on a busy legacy Host')
+
+  agent.status = 'idle'
+  ctx.workspaceRegistry.archiveSession = async (...args) => {
+    archives.push(args)
+    throw new Error('archive refused')
+  }
+  assert.equal((await handoff(true)).status, 'created')
+  await setImmediate()
+  assert.deepEqual(archives, [[agent.session.id]])
+  delete ctx.workspaceRegistry.archiveSession
+}
+
 // DSH 0.4: directory, workspace membership and the recorded preset can all
 // differ from the values at Session creation. Two workspaces may share a root.
 {
-  subagentAvailable = false
   const cwd = join(temp, 'checkout')
   const source = {
     ...session, id: 'continued',

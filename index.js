@@ -57,6 +57,7 @@ const DEFAULTS = Object.freeze({
   // session_handoff on its own; /handoff and the panel button still work.
   autoHandoff: true,
   autoOpenNewSession: true,
+  autoArchiveOldSession: true,
   transcript: true,
   transcriptMaxChars: 120000,
   transcriptReasoning: false,
@@ -104,6 +105,7 @@ async function loadConfigSchema() {
     concludeTurn: Schema.boolean(),
     autoHandoff: Schema.boolean(),
     autoOpenNewSession: Schema.boolean(),
+    autoArchiveOldSession: Schema.boolean(),
     transcript: Schema.boolean(),
     transcriptMaxChars: Schema.natural().min(10000).max(2000000),
     transcriptReasoning: Schema.boolean(),
@@ -258,6 +260,7 @@ function normalizeConfig(raw) {
     concludeTurn: input.concludeTurn !== false,
     autoHandoff: input.autoHandoff !== false,
     autoOpenNewSession: input.autoOpenNewSession !== false,
+    autoArchiveOldSession: input.autoArchiveOldSession !== false,
     transcript: input.transcript !== false,
     transcriptMaxChars: clamp(finite(input.transcriptMaxChars, DEFAULTS.transcriptMaxChars), 10000, 2000000),
     transcriptReasoning: input.transcriptReasoning === true,
@@ -1171,7 +1174,7 @@ async function probeHandoffTarget(ctx, sourceId, sessionId) {
 }
 
 /** Register the tool. */
-function createTool(ctx, getConfig, completed, inFlight, getPressureState) {
+function createTool(ctx, runHandoff) {
   return {
     name: TOOL_NAME,
     description:
@@ -1283,18 +1286,7 @@ function createTool(ctx, getConfig, completed, inFlight, getPressureState) {
         throw new Error('session_handoff is only available in a top-level Session, not in a subagent Session')
       }
 
-      const running = inFlight.get(session.id)
-      if (running !== undefined) return await running
-
-      const operation = performHandoff({ ctx, config: getConfig(), session, args, exec, getPressureState })
-      inFlight.set(session.id, operation)
-      try {
-        const result = await operation
-        completed.set(session.id, result)
-        return result
-      } finally {
-        inFlight.delete(session.id)
-      }
+      return runHandoff(agent, args, exec)
     },
   }
 }
@@ -1552,6 +1544,7 @@ async function performHandoff(options) {
     if (answer === undefined || typeof answer.sessionId !== 'string' || answer.sessionId === '') {
       throw new Error('sessionController.create returned no sessionId')
     }
+    if (answer.sessionId === session.id) throw new Error('sessionController.create returned the source Session')
     if (workspace !== undefined && !sameDirectory) {
       // create() accepts either cwd or workspaceId. Keep the cwd and attach
       // separately; older registries may refuse a subdirectory.
@@ -1582,12 +1575,6 @@ async function performHandoff(options) {
     }
   }
 
-  try {
-    await writeFile(handoffPath, `${markdown.trimEnd()}\n\n- ${labels.newSession}: \`${created.sessionId}\`\n`, 'utf8')
-  } catch (error) {
-    ctx.logger?.warn?.(`session_handoff could not record the new Session id in the handoff document: ${String(error)}`)
-  }
-
   const appliedTitle = await applyFreshSessionTitle(ctx, sessionController, created.sessionId, freshTitle)
 
   let modelApplied = false
@@ -1614,7 +1601,7 @@ async function performHandoff(options) {
     subagents,
   })
   try {
-    await sessionController.prompt(
+    const queued = await sessionController.prompt(
       {
         requestId: randomUUID(),
         sessionId: created.sessionId,
@@ -1623,8 +1610,16 @@ async function performHandoff(options) {
       },
       exec.signal,
     )
+    if (queued?.accepted === false) throw new Error('prompt not accepted')
   } catch (error) {
     throw new Error(`The fresh Session ${created.sessionId} was created, but the continuation prompt was rejected: ${String(error)}. The handoff document is at ${handoffPath}.`)
+  }
+
+  // A recorded target is reused on retry, so only mark a seeded Session complete.
+  try {
+    await writeFile(handoffPath, `${markdown.trimEnd()}\n\n- ${labels.newSession}: \`${created.sessionId}\`\n`, 'utf8')
+  } catch (error) {
+    ctx.logger?.warn?.(`session_handoff could not record the new Session id in the handoff document: ${String(error)}`)
   }
 
   if (config.concludeTurn) exec.concludeTurn()
@@ -1853,7 +1848,6 @@ export const inject = ['tools', 'systemPrompt', 'sessionProjections']
 /** Activate the bundle. */
 export async function apply(ctx, rawConfig) {
   const getConfig = () => normalizeConfig(rawConfig)
-  const completed = new Map()
   const inFlight = new Map()
   let presets = []
   let models = []
@@ -1961,7 +1955,34 @@ export async function apply(ctx, rawConfig) {
         return pressureText(state, assess(state, config), config)
       },
     }))
-    install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, getConfig, completed, inFlight, getPressureState)))
+    async function archiveWhenIdle(agent, sessionId) {
+      try {
+        if (typeof agent.whenIdle === 'function') await agent.whenIdle()
+        if (stopped || agent.status === 'running' || !getConfig().autoArchiveOldSession) return
+        await serviceOf(ctx, 'workspaceRegistry')?.archiveSession?.(sessionId)
+      } catch (error) {
+        ctx.logger?.warn?.(`session_handoff: could not archive ${sessionId}: ${String(error)}`)
+      }
+    }
+
+    async function runHandoff(agent, args, exec) {
+      const { session } = agent
+      const running = inFlight.get(session.id)
+      if (running !== undefined) return running
+      const config = getConfig()
+      const operation = performHandoff({ ctx, config, session, args, exec, getPressureState })
+      inFlight.set(session.id, operation)
+      try {
+        const result = await operation
+        // The tool must return before its own Agent can become idle.
+        if (result.status === 'created' && config.autoArchiveOldSession) void archiveWhenIdle(agent, session.id)
+        return result
+      } finally {
+        inFlight.delete(session.id)
+      }
+    }
+
+    install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, runHandoff)))
     install('the /handoff command', () => {
       const commands = serviceOf(ctx, 'commands')
       if (commands === undefined || typeof commands.register !== 'function') {
@@ -1995,11 +2016,6 @@ export async function apply(ctx, rawConfig) {
             } else {
               instruction = trimmed
             }
-            const running = inFlight.get(session.id)
-            if (running !== undefined) {
-              const result = await running
-              return { kind: 'success', text: result.message }
-            }
             const state = getPressureState(session)
             const title = currentSessionTitle(ctx, session)
             const summaryParts = [
@@ -2016,22 +2032,8 @@ export async function apply(ctx, rawConfig) {
               ...(title ? { goal: title } : {}),
               ...(model ? { model } : {}),
             }
-            const operation = performHandoff({
-              ctx,
-              config: getConfig(),
-              session,
-              args,
-              exec: { signal, agent, concludeTurn: () => {} },
-              getPressureState,
-            })
-            inFlight.set(session.id, operation)
-            try {
-              const result = await operation
-              completed.set(session.id, result)
-              return { kind: 'success', text: result.message }
-            } finally {
-              inFlight.delete(session.id)
-            }
+            const result = await runHandoff(agent, args, { signal, agent, concludeTurn: () => {} })
+            return { kind: 'success', text: result.message }
           } catch (error) {
             return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
           }

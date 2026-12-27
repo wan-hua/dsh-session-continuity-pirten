@@ -313,9 +313,12 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
 
 // The bundle form edits only changed fields and keeps the original revision.
 {
-  const fields = [...readFileSync(join(here, 'cordis.patch.yml'), 'utf8').matchAll(/^        (\w+):/gm)].map(m => m[1])
+  const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
+  const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
+  assert.match(patch, /^        autoArchiveOldSession: true$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
-    value: { handoffDir: '.dsh/handoffs', autoHandoff: true, contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85 } }
+    value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
+      contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85 } }
   let page
   const writes = []
   const form = { getSnapshot: () => snapshot, mutate: async (...args) => { writes.push(args); return true } }
@@ -362,10 +365,18 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   ratio(0.7)
   await editSettings().submit()
   assert.deepEqual(writes, [[[{ op: 'set', path: ['autoHandoff'], value: false }, { op: 'set', path: ['contextSoft'], value: 0.7 }], 7]])
+  const archive = editSettings().controls.autoArchiveOldSession
+  assert.equal(archive.role, 'switch')
+  assert.equal(archive.checked, true)
+  archive.onChange({ target: { checked: false } })
+  assert.equal(editSettings().controls.autoArchiveOldSession.checked, false)
+  assert.equal(editSettings().controls.autoOpenNewSession.checked, true)
+  await editSettings().submit()
+  assert.deepEqual(writes[1], [[{ op: 'set', path: ['autoArchiveOldSession'], value: false }], 7])
   ratio(0.8)
   snapshot = { ...snapshot, revision: 8 }
   await editSettings().submit()
-  assert.equal(writes.length, 1)
+  assert.equal(writes.length, 2)
 }
 
 console.log('client selftest: ok')
