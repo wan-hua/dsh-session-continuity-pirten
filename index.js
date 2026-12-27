@@ -29,12 +29,15 @@ const GENERIC_HANDOFF_TITLE_RE = /^(?:你正在接手一个已经交接的会|Yo
 const CONTINUATION_SUFFIX_RE = /(?:\s*[（(](?:续|continued)(?:\s*\d+)?[）)])\s*$/i
 
 const DEFAULTS = Object.freeze({
+  turnsEnabled: true,
   turnsWatch: 10,
   turnsSoft: 20,
   turnsUrgent: 30,
+  stepsEnabled: true,
   stepsWatch: 250,
   stepsSoft: 500,
   stepsUrgent: 900,
+  contextEnabled: true,
   contextWatch: 0.4,
   contextSoft: 0.6,
   contextUrgent: 0.85,
@@ -86,12 +89,15 @@ async function loadConfigSchema() {
 
   const ratio = Schema.number().min(0).max(1)
   const fields = {
+    turnsEnabled: Schema.boolean(),
     turnsWatch: Schema.natural(),
     turnsSoft: Schema.natural(),
     turnsUrgent: Schema.natural(),
+    stepsEnabled: Schema.boolean(),
     stepsWatch: Schema.natural(),
     stepsSoft: Schema.natural(),
     stepsUrgent: Schema.natural(),
+    contextEnabled: Schema.boolean(),
     contextWatch: ratio,
     contextSoft: ratio,
     contextUrgent: ratio,
@@ -241,12 +247,15 @@ function normalizeConfig(raw) {
     ? String(input.subagents).toLowerCase()
     : DEFAULTS.subagents
   return {
+    turnsEnabled: input.turnsEnabled !== false,
     turnsWatch,
     turnsSoft,
     turnsUrgent,
+    stepsEnabled: input.stepsEnabled !== false,
     stepsWatch,
     stepsSoft,
     stepsUrgent,
+    contextEnabled: input.contextEnabled !== false,
     contextWatch,
     contextSoft,
     contextUrgent,
@@ -282,7 +291,8 @@ function formatTokens(value) {
 }
 
 /** The pressure level implied by one metric against its watch/soft/urgent thresholds. */
-function metricLevel(value, watch, soft, urgent) {
+function metricLevel(enabled, value, watch, soft, urgent) {
+  if (!enabled) return 'low'
   if (value >= urgent) return 'urgent'
   if (value >= soft) return 'recommended'
   if (value >= watch) return 'watch'
@@ -299,12 +309,12 @@ function assess(state, config) {
   const ratio = state.contextWindow > 0 && state.lastInputTokens > 0 ? state.lastInputTokens / state.contextWindow : 0
   const tokenCount = state.lastInputTokens > 0 ? state.lastInputTokens : 0
   const cacheHit = tokenCount > 0 ? clamp(Number(state.lastCacheHit ?? 1), 0, 1) : 1
-  const coldBoost = 1 + config.coldCacheBoost * (1 - cacheHit)
+  const coldBoost = config.contextEnabled ? 1 + config.coldCacheBoost * (1 - cacheHit) : 1
   const effectiveRatio = ratio * coldBoost
-  const turnLevel = metricLevel(state.turn, config.turnsWatch, config.turnsSoft, config.turnsUrgent)
-  const stepLevel = metricLevel(state.step, config.stepsWatch, config.stepsSoft, config.stepsUrgent)
-  const ratioLevel = metricLevel(effectiveRatio, config.contextWatch, config.contextSoft, config.contextUrgent)
-  const tokenLevel = metricLevel(tokenCount, config.contextTokensWatch, config.contextTokensSoft, config.contextTokensUrgent)
+  const turnLevel = metricLevel(config.turnsEnabled, state.turn, config.turnsWatch, config.turnsSoft, config.turnsUrgent)
+  const stepLevel = metricLevel(config.stepsEnabled, state.step, config.stepsWatch, config.stepsSoft, config.stepsUrgent)
+  const ratioLevel = metricLevel(config.contextEnabled, effectiveRatio, config.contextWatch, config.contextSoft, config.contextUrgent)
+  const tokenLevel = metricLevel(config.contextEnabled, tokenCount, config.contextTokensWatch, config.contextTokensSoft, config.contextTokensUrgent)
   const contextLevel = higherLevel(ratioLevel, tokenLevel)
   const level = [turnLevel, stepLevel, contextLevel].reduce(higherLevel, 'low')
   const signals = []
@@ -317,6 +327,25 @@ function assess(state, config) {
     signals.push(`cold cache ${Math.round(cacheHit * 100)}% hit; effective context ${Math.round(effectiveRatio * 100)}%`)
   }
   return { level, ratio, effectiveRatio, cacheHit, tokenCount, turnLevel, stepLevel, contextLevel, ratioLevel, tokenLevel, signals }
+}
+
+/** The live pressure block and the system policy must name the same active triggers. */
+function thresholdPolicy(config, separator = ' ') {
+  const limits = (stage) => {
+    const active = []
+    if (config.turnsEnabled) active.push(`turn${separator}${config[`turns${stage}`]}`)
+    if (config.stepsEnabled) active.push(`step${separator}${config[`steps${stage}`]}`)
+    if (config.contextEnabled) {
+      const percent = Math.round(config[`context${stage}`] * 100)
+      active.push(`context${separator}${percent}% or ${formatTokens(config[`contextTokens${stage}`])} tokens`)
+    }
+    return active.join(', ')
+  }
+  const soft = limits('Soft')
+  const disabledReason = !config.autoHandoff ? 'autoHandoff: false' : !soft ? 'all pressure thresholds disabled' : ''
+  const cache = config.contextEnabled && config.coldCacheBoost > 0 ? '; a cold prompt cache tightens the effective context ratio' : ''
+  const thresholds = soft ? `recommended at ${soft}; urgent at ${limits('Urgent')}${cache}` : ''
+  return { thresholds, disabledReason }
 }
 
 /** Build the model-facing pressure block. Empty string means "say nothing". */
@@ -335,8 +364,9 @@ function pressureText(state, assessment, config) {
   }
 
   const lines = [`<session-pressure ${attributes.join(' ')}>`, `level: ${assessment.level}`]
-  if (!config.autoHandoff) {
-    lines.push('handoff: automatic handoff is disabled (autoHandoff: false). Do not call session_handoff on your own; only call it when the user explicitly asks to hand off.')
+  const { thresholds, disabledReason } = thresholdPolicy(config, '>=')
+  if (disabledReason) {
+    lines.push(`handoff: automatic handoff is disabled (${disabledReason}). Do not call session_handoff on your own; only call it when the user explicitly asks to hand off.`)
   } else if (state.handoffSucceeded) {
     lines.push('handoff: already completed in this session; do not call session_handoff again.')
   } else if (state.handoffPending.length > 0) {
@@ -351,17 +381,18 @@ function pressureText(state, assessment, config) {
     lines.push('handoff: not needed yet; keep working.')
   }
   if (assessment.signals.length > 0) lines.push(`signals: ${assessment.signals.join(', ')}`)
-  lines.push(`thresholds: recommended at turn>=${config.turnsSoft}, step>=${config.stepsSoft}, context>=${Math.round(config.contextSoft * 100)}% or ${formatTokens(config.contextTokensSoft)} tokens; urgent at turn>=${config.turnsUrgent}, step>=${config.stepsUrgent}, context>=${Math.round(config.contextUrgent * 100)}% or ${formatTokens(config.contextTokensUrgent)} tokens${config.coldCacheBoost > 0 ? '; a cold prompt cache tightens the effective context ratio' : ''}`)
+  if (thresholds) lines.push(`thresholds: ${thresholds}`)
   lines.push('</session-pressure>')
   return lines.join('\n')
 }
 
 /** Policy section rendered at prompt assembly, including after a live update. */
 function policyText(config) {
-  if (!config.autoHandoff) {
+  const { thresholds, disabledReason } = thresholdPolicy(config)
+  if (disabledReason) {
     return `## Session longevity and handoff
 
-Automatic handoff is currently disabled by configuration (\`autoHandoff: false\`). Do not call \`session_handoff\` on your own, even when the pressure level is \`recommended\` or \`urgent\`. Only call it when the user explicitly runs \`/handoff\` or asks you to hand off; the panel's “现在交接” button sends such a request.`
+Automatic handoff is currently disabled by configuration (${disabledReason}). Do not call \`session_handoff\` on your own, even when the pressure level is \`recommended\` or \`urgent\`. Only call it when the user explicitly runs \`/handoff\` or asks you to hand off; the panel's “现在交接” button sends such a request.`
   }
   return `## Session longevity and handoff
 
@@ -380,7 +411,7 @@ When the handoff request names a next-Session mode (for example \`agentPreset: "
 
 ${config.subagents === 'off' ? '' : `Subagent snapshots are limited. With \`subagents: "${config.subagents}"\`, running children ${config.subagents === 'interrupt' ? 'receive interrupt requests, not confirmed stops' : 'are left running'}. Record outstanding work explicitly. Verify activity before reassigning; the fresh Session cannot message old children directly.`}
 
-Current thresholds: recommended at turn ${config.turnsSoft}, step ${config.stepsSoft}, or context ${Math.round(config.contextSoft * 100)}% / ${formatTokens(config.contextTokensSoft)} tokens; urgent at turn ${config.turnsUrgent}, step ${config.stepsUrgent}, or context ${Math.round(config.contextUrgent * 100)}% / ${formatTokens(config.contextTokensUrgent)} tokens.${config.coldCacheBoost > 0 ? ' When the last request\'s prompt cache hit rate is low, the effective context ratio is raised so the handoff trigger fires earlier.' : ''}`
+Current thresholds: ${thresholds}.`
 }
 
 /** Render a bullet list, preserving multi-line items with indentation. */
@@ -1667,6 +1698,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           metrics: [
             {
               id: 'turns',
+              enabled: config.turnsEnabled,
               value: state.turn,
               watch: config.turnsWatch,
               soft: config.turnsSoft,
@@ -1675,6 +1707,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             },
             {
               id: 'steps',
+              enabled: config.stepsEnabled,
               value: state.step,
               watch: config.stepsWatch,
               soft: config.stepsSoft,
@@ -1683,6 +1716,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             },
             {
               id: 'context',
+              enabled: config.contextEnabled,
               value: assessment.ratio,
               watch: config.contextWatch,
               soft: config.contextSoft,

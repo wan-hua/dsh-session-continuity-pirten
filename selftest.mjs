@@ -10,7 +10,7 @@ const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'ut
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 28)
+assert.equal(Object.keys(defaults).length, 31)
 assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -19,6 +19,7 @@ if (Config === undefined) {
   const fields = Config({})
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
   for (const [key, value] of Object.entries({
+    turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
     turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
@@ -392,6 +393,36 @@ state.lastCacheHit = 0.1
 state.lastInputTokens = 60000
 const coldPressureText = pressureContext.text({ agent: { session } })
 assert.match(coldPressureText, /cold cache/)
+
+// Only the selected metric is urgent; the other two still recommend a handoff.
+for (const [id, high, omitted] of [
+  ['turns', { turn: 30 }, /\bturn(?:>=| )\d/],
+  ['steps', { step: 900 }, /\bstep(?:>=| )\d/],
+  ['context', { lastInputTokens: 120000 }, /\bcontext(?:>=| )\d|\b(?:cache|tokens)\b/],
+]) {
+  const key = `${id}Enabled`
+  assert.equal(defaults[key], true, key)
+  const sample = { ...state, ...high }
+  const before = projection.wire.view(sample)
+  assert.equal(before.level, 'urgent', id)
+  updateSettings({ [key]: false })
+  const view = projection.wire.view(sample)
+  assert.equal(view.level, 'recommended', id)
+  assert.deepEqual(view.metrics, before.metrics.map(metric =>
+    metric.id === id ? { ...metric, enabled: false, level: 'low' } : metric))
+  if (id === 'context') {
+    assert.equal(view.ratioLevel, 'low')
+    assert.equal(view.tokenLevel, 'low')
+    assert.equal(view.effectiveRatio, view.ratio)
+    assert.equal(view.tokenCount, sample.lastInputTokens)
+  }
+  const text = pressureContext.text({ agent: { session } })
+  assert.match(text, /handoff: recommended/)
+  assert.doesNotMatch(text, omitted)
+  assert.doesNotMatch(policySection.text(), omitted)
+  updateSettings({ [key]: true })
+  assert.equal(projection.wire.view(sample).level, 'urgent', id)
+}
 if (savedCache.lastCacheHit === undefined) delete state.lastCacheHit
 else state.lastCacheHit = savedCache.lastCacheHit
 state.lastInputTokens = savedCache.lastInputTokens
@@ -891,8 +922,14 @@ delete ctx.sessionController.selectModel
   assert.match(command.input.hint, /续接指令/)
 }
 
-// /handoff: immediate handoff from a command, optional provider/model and
-// continuation instruction.
+// Disabling all thresholds retains statistics and allows manual /handoff.
+updateSettings({ turnsEnabled: false, stepsEnabled: false, contextEnabled: false })
+const allOff = projection.wire.view(state)
+assert.equal(allOff.level, 'low')
+assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow])
+assert.ok(allOff.metrics.every(m => m.enabled === false && m.level === 'low'))
+assert.doesNotMatch(pressureContext.text({ agent: { session } }), /signals:|handoff: (?:recommended|urgent)|recommended at/)
+assert.doesNotMatch(policySection.text(), /recommended at/)
 const archives = []
 ctx.workspaceRegistry.archiveSession = async (...args) => { archives.push(args) }
 const session2 = {
@@ -906,6 +943,8 @@ const commandResult = await command.handler({
   signal: new AbortController().signal,
 })
 assert.equal(commandResult.kind, 'success', commandResult.text)
+updateSettings(defaults)
+assert.ok(projection.wire.view(state).metrics.every(m => m.enabled === true))
 assert.match(commandResult.text, /Handoff complete/)
 assert.match(promptedRequest.content[0].text, /Continue the plugin work/)
 assert.match(promptedRequest.content[0].text, /信息不足/)

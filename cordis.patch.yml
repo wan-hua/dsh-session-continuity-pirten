@@ -2,14 +2,17 @@
     - id: session-handoff
       name: 'dsh-handoff-session'
       config:
-        # Pressure is reassessed on every request. Turn/step thresholds are
-        # absolute session counters; context thresholds are ratios (0..1).
+        # Disabled metrics keep their counters and thresholds but do not affect pressure.
+        turnsEnabled: true
         turnsWatch: 10
         turnsSoft: 20
         turnsUrgent: 30
+        stepsEnabled: true
         stepsWatch: 250
         stepsSoft: 500
         stepsUrgent: 900
+        # One switch covers the context ratio, token count and cold-cache boost.
+        contextEnabled: true
         contextWatch: 0.40
         contextSoft: 0.60
         contextUrgent: 0.85

@@ -255,6 +255,43 @@ if (!draft.includes('把 model 设为 "deepseek/deepseek-chat"')) {
   throw new Error(`handoff draft did not carry the chosen model: ${String(draft)}`)
 }
 
+// Disabled rows keep their counts, without a threshold comparison or a progress bar.
+const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
+stateQueue.push(true)
+const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context') }) })
+assert.equal(findRing(mixed), undefined)
+const mixedText = JSON.stringify(mixed)
+assert.equal(mixedText.match(/"className":"dsh-handoff-track"/g)?.length, 1)
+assert.equal(mixedText.match(/阈值已关闭/g)?.length, 2)
+assert.ok(findByText(mixed, ' / 20'))
+assert.ok(findByText(mixed, '520'))
+assert.ok(findByText(mixed, '62%'))
+assert.equal(findByText(mixed, ' / 500'), undefined)
+assert.equal(findByText(mixed, ' / 60%'), undefined)
+// Turn-only pressure says nothing about how much context is in use.
+for (const [turn, level, message] of [
+  [1, 'low', /均未达到留意阈值/],
+  [10, 'watch', /有指标达到留意阈值/],
+  [30, 'urgent', /完成当前动作后尽快交接/],
+]) {
+  stateQueue.push(true)
+  const metrics = off('steps', 'context').map(row => row.id === 'turns' ? { ...row, value: turn, level } : row)
+  const panel = render({ useProjection: () => ({ ...view, turn, level, ratio: 0.01, metrics }) })
+  assert.match(JSON.stringify(panel), message)
+}
+stateQueue.push(true)
+let submitted = false
+const manual = render({
+  useProjection: () => ({ ...view, level: 'low', metrics: off('turns', 'steps', 'context') }),
+  inputActions: { setDraft(value) { assert.match(value, /仅手动交接/) }, submit() { submitted = true } },
+})
+assert.ok(findByText(manual, '仅手动交接'))
+assert.match(JSON.stringify(manual), /所有压力阈值均已关闭/)
+assert.doesNotMatch(JSON.stringify(manual), /"className":"dsh-handoff-track"/)
+assert.equal(findPrimary(manual).props.disabled, false)
+findPrimary(manual).props.onClick()
+assert.equal(submitted, true)
+
 // The handoff instruction itself is customisable. A saved edit on this device
 // wins over the built-in wording and over the Host config.
 const PROMPT_KEY = 'dsh-handoff-session.handoffPrompt'
@@ -318,7 +355,9 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
-      contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85 } }
+      turnsWatch: 10, turnsSoft: 20, turnsUrgent: 30, stepsWatch: 250, stepsSoft: 500, stepsUrgent: 900,
+      contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85, coldCacheBoost: 0.5,
+      contextTokensWatch: 48000, contextTokensSoft: 100000, contextTokensUrgent: 160000 } }
   let page
   const writes = []
   const form = { getSnapshot: () => snapshot, mutate: async (...args) => { writes.push(args); return true } }
@@ -377,6 +416,44 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   snapshot = { ...snapshot, revision: 8 }
   await editSettings().submit()
   assert.equal(writes.length, 2)
+
+  state.length = 0
+  const toggle = (key, checked) => editSettings().controls[key].onChange({ target: { checked } })
+  for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled']) {
+    const control = editSettings().controls[key]
+    assert.equal(control.role, 'switch')
+    assert.equal(control.checked, true) // Legacy config without flags.
+    toggle(key, false)
+    const { controls } = editSettings()
+    for (const [name, input] of Object.entries(controls)) {
+      if (input.type !== 'number') continue
+      const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.replace(/(Watch|Soft|Urgent)$/, '')
+      assert.equal(input.disabled, key === group + 'Enabled', name)
+      assert.equal(input.value, snapshot.value[name])
+    }
+    toggle(key, true)
+    await editSettings().submit()
+    assert.equal(writes.length, 2)
+  }
+  ratio(0.3)
+  editSettings().controls.coldCacheBoost.onChange({ target: { value: '' } })
+  toggle('contextEnabled', false)
+  assert.doesNotMatch(JSON.stringify(editSettings().tree), /应满足/)
+  assert.match(JSON.stringify(editSettings().tree), /要保存修改，请先重新启用/)
+  assert.equal(editSettings().controls.contextSoft.value, 0.6)
+  assert.equal(editSettings().controls.coldCacheBoost.value, 0.5)
+  toggle('contextEnabled', true)
+  assert.match(JSON.stringify(editSettings().tree), /上下文占比应满足/)
+  toggle('contextEnabled', false)
+  await editSettings().submit()
+  assert.deepEqual(writes[2], [[{ op: 'set', path: ['contextEnabled'], value: false }], 8])
+  snapshot = { ...snapshot, revision: 9, value: { ...snapshot.value, contextEnabled: false } }
+  assert.equal(editSettings().controls.contextTokensSoft.disabled, true)
+  toggle('contextEnabled', true)
+  assert.equal(editSettings().controls.contextTokensSoft.disabled, false)
+  assert.equal(editSettings().controls.contextSoft.value, 0.6)
+  await editSettings().submit()
+  assert.deepEqual(writes[3], [[{ op: 'set', path: ['contextEnabled'], value: true }], 9])
 }
 
 console.log('client selftest: ok')
