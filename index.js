@@ -1187,7 +1187,7 @@ function createTool(ctx, runHandoff) {
         },
         model: {
           type: 'string',
-          description: 'Optional LLM model for the fresh Session, written as provider/model (for example deepseek/deepseek-chat). Validate against this profile\'s available models. Omit to keep the profile default/current model.',
+          description: 'Optional LLM model for the fresh Session, written as provider/model (for example deepseek/deepseek-chat). Omit to inherit the current model. Keeping the same provider and model also keeps the reasoning effort.',
         },
       },
       required: ['summary', 'nextPrompt'],
@@ -1288,77 +1288,60 @@ async function resolveModelChoice(ctx, raw) {
   return choice
 }
 
-/**
- * Resolve the model the initiating Session is actually using, so a handoff
- * without an explicit model keeps working on the same route instead of
- * silently falling back to the profile default.
- */
-function inheritedModelSelection(session, agent) {
+function modelSelection(config, adapterDefaults) {
+  const { provider, model, reasoningEffort } = config ?? {}
+  if (typeof provider !== 'string' || !provider || typeof model !== 'string' || !model) return undefined
+  // An adapter-provided value is not a user selection. Keep Auto unpinned.
+  return adapterDefaults?.reasoningEffort !== true && typeof reasoningEffort === 'string' && reasoningEffort !== ''
+    ? { provider, model, reasoningEffort }
+    : { provider, model }
+}
+
+function inheritedModelSelection(agent) {
   try {
-    const live = typeof agent?.model?.current === 'function' ? agent.model.current() : undefined
-    if (live !== null && typeof live === 'object'
-      && typeof live.provider === 'string' && live.provider !== ''
-      && typeof live.model === 'string' && live.model !== '') {
-      return {
-        provider: live.provider,
-        model: live.model,
-        ...(typeof live.reasoningEffort === 'string' && live.reasoningEffort !== ''
-          ? { reasoningEffort: live.reasoningEffort }
-          : {}),
-      }
-    }
+    const live = modelSelection(agent.model?.current?.())
+    if (live !== undefined) return live
   } catch {
     // Fall through to the durable request header.
   }
   try {
-    const config = typeof session?.requestHeader === 'function' ? session.requestHeader()?.config : undefined
-    if (config !== null && typeof config === 'object'
-      && typeof config.provider === 'string' && config.provider !== ''
-      && typeof config.model === 'string' && config.model !== '') {
-      return { provider: config.provider, model: config.model }
-    }
+    const header = agent.session.requestHeader?.()
+    return modelSelection(header?.config, header?.adapterDefaults)
   } catch {
-    // No durable header is available; leave the profile default in place.
+    return undefined
   }
-  return undefined
 }
 
 /** Record the requested model on a freshly created Session before its first prompt. */
-async function applyFreshSessionModel(sessionController, sessionId, choice) {
-  if (typeof sessionController.selectModel === 'function') {
-    await sessionController.selectModel({
-      sessionId,
-      provider: choice.provider,
-      model: choice.model,
-      ...(choice.reasoningEffort === undefined ? {} : { reasoningEffort: choice.reasoningEffort }),
-    })
-    return
-  }
-  if (typeof sessionController.resolveAgent !== 'function') {
-    throw new Error('this DSH build does not expose sessionController.resolveAgent, so the next-Session model cannot be selected')
-  }
-  const found = await sessionController.resolveAgent(sessionId)
+async function applyFreshSessionModel(ctx, sessionController, sessionId, choice) {
+  // Controller.selectModel also saves the profile default. Prefer a Session-only selection.
+  const found = await sessionController.resolveAgent?.(sessionId)
   if (found?.error !== undefined) {
     const reason = found.error?.message ?? found.error?.code ?? 'unknown error'
     throw new Error(`could not resolve fresh Session ${sessionId}: ${String(reason)}`)
   }
-  // The real Controller returns { agent } | { error }; tolerate a direct Agent
-  // from older or test doubles that predate the envelope.
-  const agent = found?.agent ?? found
-  const selector = agent?.model
-  if (selector === undefined || typeof selector.select !== 'function') {
-    throw new Error('this DSH build does not expose agent.model.select, so the next-Session model cannot be selected')
+  const selector = (found?.agent ?? found)?.model
+  if (typeof selector?.select === 'function') {
+    const llm = serviceOf(ctx, 'llm')
+    if (typeof llm?.isModelInCatalog === 'function' && !await llm.isModelInCatalog(choice.provider, choice.model)) {
+      throw new Error(`Model ${choice.provider}/${choice.model} is not available`)
+    }
+    // Validate without pinning the adapter defaults materialized by resolution.
+    await llm?.resolveCallConfig?.(choice)
+    await selector.select(choice)
+    return
   }
-  selector.select({
-    provider: choice.provider,
-    model: choice.model,
-    ...(choice.reasoningEffort === undefined ? {} : { reasoningEffort: choice.reasoningEffort }),
-  })
+  if (typeof sessionController.selectModel === 'function') {
+    await sessionController.selectModel({ sessionId, ...choice })
+    return
+  }
+  throw new Error('this DSH build exposes neither agent.model.select nor sessionController.selectModel')
 }
 
 /** Perform the handoff: document, fresh Session, continuation prompt. */
 async function performHandoff(options) {
-  const { ctx, config, session, args, exec, getPressureState } = options
+  const { ctx, config, agent, args, exec, getPressureState } = options
+  const { session } = agent
   const cwd = serviceOf(ctx, 'workingDirectory')?.get?.(session) ?? session.header.cwd ?? process.cwd()
   const labels = LABELS[config.language] ?? LABELS.zh
   const now = new Date()
@@ -1397,17 +1380,8 @@ async function performHandoff(options) {
 
   // Validate the requested next-Session model before writing anything. Prefix
   // form is provider/model; a model id may itself contain slashes.
-  let modelChoice
-  let modelInherited = false
-  if (requestedModel !== '') {
-    modelChoice = await resolveModelChoice(ctx, requestedModel)
-  } else {
-    const inherited = inheritedModelSelection(session, exec.agent)
-    if (inherited !== undefined) {
-      modelChoice = inherited
-      modelInherited = true
-    }
-  }
+  const modelInherited = requestedModel === ''
+  const requested = modelInherited ? undefined : await resolveModelChoice(ctx, requestedModel)
 
   const normalized = {
     goal: typeof args.goal === 'string' ? args.goal.trim() : undefined,
@@ -1480,9 +1454,13 @@ async function performHandoff(options) {
     }
   }
 
-  const subagents = await collectSubagents(ctx, session, config, exec.agent)
+  const subagents = await collectSubagents(ctx, session, config, agent)
   const subagentStats = subagentCounters(subagents, config)
 
+  const current = inheritedModelSelection(agent)
+  const modelChoice = modelInherited || (requested.provider === current?.provider && requested.model === current.model)
+    ? current
+    : requested
   const modelLabel = modelChoice !== undefined ? `${modelChoice.provider}/${modelChoice.model}` : undefined
   const transcript = transcriptPath
     ? `${labels.transcriptHint}:\n\n\`${transcriptPath}\``
@@ -1538,10 +1516,10 @@ async function performHandoff(options) {
   let modelApplied = false
   if (modelChoice !== undefined) {
     try {
-      await applyFreshSessionModel(sessionController, created.sessionId, modelChoice)
+      await applyFreshSessionModel(ctx, sessionController, created.sessionId, modelChoice)
       modelApplied = true
     } catch (error) {
-      if (modelInherited) {
+      if (modelInherited && modelChoice.reasoningEffort === undefined) {
         ctx.logger?.warn?.(`session_handoff: the fresh Session could not inherit ${modelChoice.provider}/${modelChoice.model}: ${String(error?.message ?? error)}`)
       } else {
         throw new Error(`The fresh Session ${created.sessionId} was created, but selecting model ${modelLabel} failed: ${String(error?.message ?? error)}. The handoff document is at ${handoffPath}.`)
@@ -1929,7 +1907,7 @@ export async function apply(ctx, rawConfig) {
       const running = inFlight.get(session.id)
       if (running !== undefined) return running
       const config = getConfig()
-      const operation = performHandoff({ ctx, config, session, args, exec, getPressureState })
+      const operation = performHandoff({ ctx, config, agent, args, exec, getPressureState })
       inFlight.set(session.id, operation)
       try {
         const result = await operation

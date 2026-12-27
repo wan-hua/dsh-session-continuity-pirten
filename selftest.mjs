@@ -32,7 +32,8 @@ let projection
 let tool
 let command
 let volatileUpdate
-const selectedModels = []
+const selectedModels = new Map()
+let modelAtPrompt
 let pressureContext
 let policySection
 let concluded = false
@@ -235,7 +236,7 @@ const ctx = {
           id: sessionId,
           model: {
             select(selection) {
-              selectedModels.push({ sessionId, ...selection })
+              selectedModels.set(sessionId, { ...selection })
             },
           },
         },
@@ -259,6 +260,7 @@ const ctx = {
     },
     async prompt(request, signal) {
       assert.equal(signal.aborted, false)
+      modelAtPrompt = selectedModels.get(request.sessionId)
       promptedRequest = request
       return { accepted: true }
     },
@@ -277,6 +279,13 @@ const ctx = {
   },
   llm: {
     listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }],
+    async isModelInCatalog(provider, model) {
+      return (await this.listModels(provider)).some(entry => entry.id === model)
+    },
+    async resolveCallConfig(choice) {
+      if (choice.reasoningEffort === 'unsupported') throw new Error('unsupported effort')
+      return { reasoningEffort: 'medium', ...choice }
+    },
     async listModels(provider) {
       return provider === 'deepseek'
         ? [{ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }]
@@ -761,14 +770,29 @@ assert.equal(renamedRequests.at(-1).title, '培训、干部模块开发（续 2�
 
 // Selecting the next-Session model: validated against the catalog, recorded in
 // the handoff document, and applied to the fresh Session before its prompt.
-const withModel = await tool.execute(
-  { summary: 'modeled', nextPrompt: 'modeled', model: 'deepseek/deepseek-chat', forceNew: true },
-  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
-)
-assert.equal(withModel.status, 'created')
-assert.equal(withModel.model, 'deepseek/deepseek-chat')
-assert.ok(selectedModels.some((entry) =>
-  entry.sessionId === withModel.newSessionId && entry.provider === 'deepseek' && entry.model === 'deepseek-chat'))
+const route = { provider: 'deepseek', model: 'deepseek-chat' }
+const targetModel = 'deepseek/deepseek-chat'
+const liveModel = { ...route, reasoningEffort: 'high' }
+const modelAgent = { session, model: { current: () => ({ ...liveModel }) } }
+let defaultWrites = 0
+ctx.sessionController.selectModel = async ({ sessionId, ...selected }) => {
+  defaultWrites++
+  await setImmediate()
+  selectedModels.set(sessionId, selected)
+  return { selected }
+}
+async function checkModel(agent, model, expected) {
+  const result = await tool.execute(
+    { summary: 'modeled', nextPrompt: 'modeled', model, forceNew: true },
+    { agent, signal: new AbortController().signal, concludeTurn() {} },
+  )
+  assert.equal(result.status, 'created')
+  assert.equal(result.model, targetModel)
+  assert.equal(promptedRequest.sessionId, result.newSessionId)
+  assert.deepEqual(modelAtPrompt, expected)
+  return result
+}
+const withModel = await checkModel(modelAgent, targetModel, liveModel)
 const modelDoc = await readFile(withModel.handoffPath, 'utf8')
 assert.match(modelDoc, /模型: `deepseek\/deepseek-chat`/)
 await assert.rejects(
@@ -779,27 +803,36 @@ await assert.rejects(
   /Unknown model provider/,
 )
 
-// Without an explicit model, the fresh Session inherits the initiating agent's
-// live model selection (including reasoning effort) instead of the default.
-const inherited = await tool.execute(
-  { summary: 'inherited model', nextPrompt: 'inherited model', forceNew: true },
-  {
-    agent: {
-      session,
-      model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }) },
-    },
-    signal: new AbortController().signal,
-    concludeTurn() {},
-  },
-)
-assert.equal(inherited.status, 'created')
-assert.equal(inherited.model, 'deepseek/deepseek-chat')
+const inherited = await checkModel(modelAgent, undefined, liveModel)
 assert.match(inherited.message, /- Model: inherited deepseek\/deepseek-chat/)
-assert.ok(selectedModels.some((entry) =>
-  entry.sessionId === inherited.newSessionId
-  && entry.provider === 'deepseek'
-  && entry.model === 'deepseek-chat'
-  && entry.reasoningEffort === 'high'))
+ctx.agents.currentInitiator = () => modelAgent
+await checkModel(undefined, targetModel, liveModel)
+ctx.agents.currentInitiator = () => undefined
+
+// A route change or a pending reset to Auto must not revive a previous effort.
+const recordedSession = { ...session, requestHeader: () => ({ config: { ...liveModel } }) }
+for (const current of [{ ...liveModel, provider: 'other' }, { ...liveModel, model: 'other' }, route]) {
+  await checkModel({ session: recordedSession, model: { current: () => ({ ...current }) } }, targetModel, route)
+}
+
+// With no live selection, only an explicit effort in the header is portable.
+await checkModel({ session: recordedSession }, undefined, liveModel)
+const autoSession = { ...session, requestHeader: () => ({ config: liveModel, adapterDefaults: { reasoningEffort: true } }) }
+await checkModel({ session: autoSession }, undefined, route)
+
+// Never queue a default-effort request when a selected effort cannot be applied.
+const beforeRejection = promptedRequest
+const unsupported = { session, model: { current: () => ({ ...route, reasoningEffort: 'unsupported' }) } }
+await assert.rejects(() => checkModel(unsupported, undefined, route), /unsupported effort/)
+assert.equal(promptedRequest, beforeRejection)
+
+// DSH's controller also persists the profile default. Use it only as a fallback.
+assert.equal(defaultWrites, 0, 'handoff should only select the model on the new Agent')
+const { resolveAgent } = ctx.sessionController
+delete ctx.sessionController.resolveAgent
+await checkModel(modelAgent, targetModel, liveModel)
+ctx.sessionController.resolveAgent = resolveAgent
+delete ctx.sessionController.selectModel
 
 // Existing callbacks must see edits without a new apply() or a Session event.
 {

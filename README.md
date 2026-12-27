@@ -83,7 +83,7 @@
 
 - `handoff-<时间>-<会话尾号>.md`：给人看也给人机交接读的文档；交接成功后追加新会话 id。
 - `handoff-<时间>-<会话尾号>.transcript.md`：可搜索的转录，单条内容和全文都可能被裁剪。未生成时，续接提示会区分「转录已关闭」和「转录导出失败」。
-- 交接文档里的 `模型` / `Agent 预设` 行：显式选择写 `provider/model`，未传 model 时使用来源会话正在运行的模型并在结果中标注 `inherited`；继承失败只警告、不阻断交接。
+- 交接文档里的 `模型` / `Agent 预设` 行：显式选择写 `provider/model`，未传 `model` 时继承来源会话的模型并在结果中标注 `inherited`。
 - 子智能体条目：id、类型（resumed/kept/interrupted 等）、状态、最后进度、最后工具、轮次/步数，以及交给新会话的接手提示词。
 
 ## `/handoff` 与工具参数
@@ -91,6 +91,7 @@
 - `/handoff`：`[provider/model] [续接指令]`；模型可选，指令可选。立即发起交接，子智能体会话不可用。
 - `session_handoff` 工具：`summary`、`nextPrompt` 必填；可选 `goal`、`completed`、`remaining`、`decisions`、`files`、`verification`、`reason`、`forceNew`、`agentPreset`、`model`。
 - `model` 形式 `provider/model`（model id 可含斜杠），创建新会话前按当前 profile 的模型目录校验，未知 provider/model 直接拒绝且不写文件。显式模型选择失败会报错并给出已生成的交接文档路径。
+- 保持同一提供方和模型时，自动交接、面板和 `/handoff` 都会沿用当前思考档位，显式重选同一模型也一样。已重置为自动则保持自动，切换提供方或模型则使用目标模型的默认档位。若无法应用明确选择的档位，交接会报错，不会按默认档发送首条消息。
 
 ## 兼容性与边界
 
