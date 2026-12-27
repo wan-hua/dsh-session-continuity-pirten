@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { apply } from './index.js'
 
 const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))
@@ -80,7 +80,17 @@ const subagentLogs = {
     { type: 'turn/end', data: { reason: { kind: 'completed' } } },
   ],
   'child-failed': [
-    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Run the benchmark suite.' }] } },
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Inherited parent task' }] } },
+    { type: 'tool/call', data: { name: 'parent-only-tool' } },
+    { type: 'user/message', data: { source: { kind: 'agent-message', senderSessionId: 'sibling' }, content: [{ type: 'text', text: 'Sibling message' }] } },
+    { type: 'user/message', data: {
+      source: { kind: 'agent-message', form: 'relay', senderSessionId: session.id },
+      content: [
+        { type: 'text', text: 'Agent lead sent a message: ' },
+        { type: 'text', text: 'Run the benchmark suite.' },
+        { type: 'text', text: 'Your final answer is delivered automatically if your parent is still online.' },
+      ],
+    } },
     { type: 'turn/end', data: { reason: { kind: 'error' } } },
   ],
   grandchild: [
@@ -162,7 +172,7 @@ const ctx = {
     },
     async readSession(sessionId) {
       if (subagentReadFails && sessionId === 'child-failed') throw new Error('corrupt subagent log')
-      return { session: { id: sessionId }, inheritedEventCount: 0, events: subagentLogs[sessionId] ?? [] }
+      return { session: { id: sessionId }, inheritedEventCount: sessionId === 'child-failed' ? 2 : 0, events: subagentLogs[sessionId] ?? [] }
     },
     async readTitleSnapshots(ids) {
       return ids.map((sessionId) => sessionTitles.has(sessionId)
@@ -403,6 +413,7 @@ assert.match(markdown, /Write the CHANGELOG entry\./)
 assert.match(markdown, /Parser split is done; one edge case still fails\./)
 assert.match(markdown, /交接时仍在运行/)
 assert.match(markdown, /Run the benchmark suite\./)
+assert.doesNotMatch(markdown, /Inherited parent task|parent-only-tool|Sibling message|Agent lead sent|delivered automatically/)
 assert.doesNotMatch(markdown, /nested work that belongs to its parent/)
 assert.equal(interrupted.length, 2, 'both running descendants were interrupted')
 assert.deepEqual(interrupted.map((entry) => entry.id).sort(), ['child-running', 'grandchild'])
@@ -554,7 +565,7 @@ const nestedCwd = await tool.execute(
   { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
 )
 assert.equal(nestedCwd.status, 'created')
-assert.match(nestedCwd.message, /subdirectory/)
+assert.match(nestedCwd.message, /could not join workspace ws-parent/)
 // The attach was refused, so no workspace lists the new Session. Handing over
 // again must not reuse that stranded Session: it is exactly the leftover that
 // strands the user in a conversation the UI cannot open.
@@ -749,6 +760,55 @@ const subagentCommand = await command.handler({
 })
 assert.equal(subagentCommand.kind, 'error')
 assert.match(subagentCommand.text, /subagent/)
+
+// DSH 0.4: directory, workspace membership and the recorded preset can all
+// differ from the values at Session creation. Two workspaces may share a root.
+{
+  subagentAvailable = false
+  const cwd = join(temp, 'checkout')
+  const source = {
+    ...session, id: 'continued',
+    async readEvents() {
+      return [{ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Current log' }] } }]
+    },
+  }
+  const owner = {
+    id: 'owner', defaultEnvironmentId: 'env-owner',
+    async attachSession(id) { workspaceMembers.get(this.id).push(id) },
+  }
+  workspaces.push({ id: 'other', defaultEnvironmentId: 'env-other' }, owner)
+  workspaceMembers.set(owner.id, [source.id])
+  const roots = new Map(workspaces.map(ws => [ws.defaultEnvironmentId, cwd]))
+  ctx.workspaceRegistry.environments = { mainDirectory: id => roots.get(id) }
+  ctx.workspaceRegistry.resolveBySession = id => workspaces.find(ws => workspaceMembers.get(ws.id)?.includes(id))
+  ctx.workingDirectory = { get: () => cwd }
+  ctx.agentPresets = { presetForSession: () => 'standard' }
+  const handoff = (options = {}) => tool.execute(
+    { summary: 'continue', nextPrompt: 'continue', ...options },
+    { agent: { session: source }, signal: new AbortController().signal, concludeTurn() {} },
+  )
+  const first = await handoff()
+  assert.deepEqual(createdRequest, { workspaceId: owner.id, agentPreset: 'standard' })
+  assert.equal(dirname(first.handoffPath), join(cwd, '.dsh', 'handoffs'))
+  assert.match(await readFile(first.handoffPath, 'utf8'), /- Agent 预设: `standard`/)
+  assert.match(await readFile(first.transcriptPath, 'utf8'), /Current log/)
+  assert.equal((await handoff()).status, 'reused')
+
+  // Changing the main directory must not move ongoing work to the new root.
+  roots.set(owner.defaultEnvironmentId, temp)
+  const moved = await handoff({ agentPreset: 'ptc', forceNew: true })
+  assert.deepEqual(createdRequest, { cwd, agentPreset: 'ptc' })
+  assert.equal(ctx.workspaceRegistry.resolveBySession(moved.newSessionId), owner)
+
+  // Ungrouped Sessions must neither pick a workspace by path nor reuse a
+  // successor from another workspace. Their own successors are reusable.
+  workspaceMembers.get(owner.id).shift()
+  const ungrouped = await handoff()
+  assert.equal(ungrouped.status, 'created')
+  assert.deepEqual(createdRequest, { cwd, agentPreset: 'standard' })
+  assert.equal(ctx.workspaceRegistry.resolveBySession(ungrouped.newSessionId), undefined)
+  assert.equal((await handoff()).newSessionId, ungrouped.newSessionId)
+}
 
 for (const dispose of cleanup.reverse()) dispose?.()
 await rm(temp, { recursive: true, force: true })

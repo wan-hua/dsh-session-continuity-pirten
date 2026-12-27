@@ -21,13 +21,9 @@
 
 ## 安装
 
-在插件市场搜索 **Session Handoff**（或 `dsh-handoff-session`）安装即可；也可以：
+在 DSH 的「插件 → 添加插件」中选择本项目根目录即可安装本地版，无需编译。市场版请搜索 **Session Handoff**（`dsh-handoff-session`）；DSH 0.4 请使用 0.10.2 或更新版本。
 
-```powershell
-npm install -g dsh-handoff-session
-```
-
-要求 DSH `>=0.2.0-rc.2 <0.4.0-0`。本地修改后可用链接安装 / 重启 DSH 生效。
+支持 DSH `>=0.2.0-rc.2 <0.4.0-0 || ^0.4.0-rc.1`。
 
 ## 使用
 
@@ -38,7 +34,7 @@ npm install -g dsh-handoff-session
    - 选下个会话模式与模型（默认继承当前）；
    - 编辑本设备的交接提示词；
    - 点「现在交接」立即发起交接；交接成功后点「打开新会话」。
-4. 交接完成后，新会话自动排队第一条续接提示；默认等当前 turn 结束并自动切到新会话。
+4. 交接完成后，新会话自动排队第一条续接提示。通过 `session_handoff` 交接时，面板默认自动切到新会话；直接使用 `/handoff` 时可按命令返回的会话信息从侧边栏打开。
 
 ## 配置
 
@@ -82,7 +78,7 @@ npm install -g dsh-handoff-session
 ## 兼容性与边界
 
 - 只作用于顶层会话；子智能体会话调用 `session_handoff` / `/handoff` 会被拒绝。
-- 插件按 DSH 0.2.x ~ 0.3.x 的注册方式做了兼容回退（pressure projection、commands、sessionController、model selection）；缺少可选服务时对应功能降级并记录 warning，不让插件整体挂掉。
+- DSH 0.4 按来源会话的工作区归属交接，不按路径猜测。切换过工作目录时保留当前目录，未分组的会话仍不分组。旧版保留按目录匹配工作区和读取投影的兼容逻辑。
 - 旧会话与旧子智能体会话仍保留在侧边栏，可回看。
 - 已压缩上下文只通过交接文档与转录旁路传递，不把整段历史塞进新会话。
 - 工作目录、转录、文档目录等行为细节与实际运行差异见 [验证记录](docs/verification.md)；发布/索引/官方目录流程见 [发布记录](docs/releases.md)。

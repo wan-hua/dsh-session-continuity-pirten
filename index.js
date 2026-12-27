@@ -17,7 +17,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
 const TOOL_NAME = 'session_handoff'
@@ -390,7 +390,7 @@ function stripParentBoilerplate(text) {
  * task, the latest assistant progress, the last tools, and whether its final
  * turn actually completed.
  */
-function summarizeSubagentEvents(events, maximum) {
+function summarizeSubagentEvents(snapshot, maximum, parentId) {
   let task = ''
   let progress = ''
   let lastTurnReason
@@ -398,13 +398,16 @@ function summarizeSubagentEvents(events, maximum) {
   let steps = 0
   let lastTime = 0
   const tools = []
-  for (const event of Array.isArray(events) ? events : []) {
+  // Forks can inherit even the parent's unfinished turn. Only fold the child's suffix.
+  const events = snapshot?.events ?? []
+  for (let i = snapshot?.inheritedEventCount ?? 0; i < events.length; i++) {
+    const event = events[i]
     const type = event?.type
     const data = event?.data ?? {}
     const time = Number(event?.time)
     if (Number.isFinite(time)) lastTime = Math.max(lastTime, time)
     if (type === 'turn/start') {
-      turns = Math.max(turns, Number(data.turn) || 0)
+      turns += 1
       continue
     }
     if (type === 'step/start') {
@@ -412,9 +415,17 @@ function summarizeSubagentEvents(events, maximum) {
       continue
     }
     if (type === 'user/message') {
-      // The first genuine user message is the task the parent handed over.
-      if (data.source?.kind !== 'user') continue
-      if (task === '') task = stripParentBoilerplate(contentText(data.content, maximum))
+      if (task !== '') continue
+      let content = data.content
+      if (data.source?.kind === 'agent-message') {
+        if (data.source.senderSessionId !== parentId || !Array.isArray(content)) continue
+        // DSH wraps the original task in separate attribution and delivery blocks.
+        if (/^Agent .+ sent a message: $/.test(content[0]?.text)) content = content.slice(1)
+        if (content.length > 1 && content.at(-1)?.text?.startsWith('Your final answer is delivered automatically if your parent is still online.')) {
+          content = content.slice(0, -1)
+        }
+      } else if (data.source?.kind !== 'user') continue
+      task = stripParentBoilerplate(contentText(content, maximum))
       continue
     }
     if (type === 'assistant/message') {
@@ -488,7 +499,7 @@ async function collectSubagents(ctx, session, config, agent) {
     if (query !== undefined && typeof query.readSession === 'function') {
       try {
         const snapshot = await query.readSession(row.id)
-        summary = summarizeSubagentEvents(snapshot?.events, config.subagentChars)
+        summary = summarizeSubagentEvents(snapshot, config.subagentChars, row.parentId ?? session.id)
       } catch (error) {
         ctx.logger?.warn?.(`session_handoff could not read subagent ${row.id}: ${String(error)}`)
       }
@@ -729,8 +740,7 @@ function buildHandoffMarkdown(options) {
   lines.push(`- ${labels.fromSession}: \`${session.id}\``)
   lines.push(`- ${labels.turnStep}: ${state.turn} / ${state.step}`)
   lines.push(`- ${labels.cwd}: \`${cwd}\``)
-  const nextPreset = typeof preset === 'string' && preset !== '' ? preset : session.header.agentPreset
-  if (nextPreset !== undefined) lines.push(`- ${labels.preset}: \`${nextPreset}\``)
+  if (preset !== undefined) lines.push(`- ${labels.preset}: \`${preset}\``)
   if (typeof model === 'string' && model !== '') lines.push(`- ${labels.model}: \`${model}\``)
   lines.push('')
 
@@ -970,25 +980,32 @@ function normalizePath(value) {
   return String(value ?? '').replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase()
 }
 
-/**
- * Whether the workspace registry holds this Session.
- * Returns true/false, or undefined when the registry cannot be read, so callers
- * can fall back to the weaker "log exists" check instead of failing hard.
- */
-async function workspaceHolds(ctx, sessionId) {
+/** Ungrouped is a valid placement on 0.4, not necessarily a failed attach. */
+function workspaceMatches(ctx, sourceId, targetId) {
   try {
-    const workspaces = serviceOf(ctx, 'workspaceRegistry')?.list?.() ?? []
+    const registry = serviceOf(ctx, 'workspaceRegistry')
+    if (registry?.environments) {
+      return registry.resolveBySession(sourceId)?.id === registry.resolveBySession(targetId)?.id
+    }
+    const workspaces = registry?.list?.() ?? []
     if (!Array.isArray(workspaces) || workspaces.length === 0) return undefined
-    return workspaces.some((workspace) => Array.isArray(workspace?.sessionIds) && workspace.sessionIds.includes(sessionId))
+    return workspaces.some((workspace) => workspace?.sessionIds?.includes(targetId))
   } catch {
     return undefined
   }
 }
 
-/** Find the workspace that owns this cwd, if any. */
-function workspaceFor(ctx, cwd) {
+/** On 0.4 multiple workspaces can share a directory; only membership identifies the owner. */
+function workspaceFor(ctx, sessionId, cwd) {
   try {
-    const workspaces = serviceOf(ctx, 'workspaceRegistry')?.list?.() ?? []
+    const registry = serviceOf(ctx, 'workspaceRegistry')
+    if (registry?.environments) {
+      const workspace = registry.resolveBySession(sessionId)
+      if (!workspace) return {}
+      const root = registry.environments.mainDirectory(workspace.defaultEnvironmentId)
+      return { workspace, sameDirectory: relative(root, cwd) === '' }
+    }
+    const workspaces = registry?.list?.() ?? []
     const target = normalizePath(cwd)
     // Longest prefix wins: a workspace nested inside another one (for example
     // F:\\project\\notes registered alongside F:\\project) must be matched before
@@ -997,16 +1014,18 @@ function workspaceFor(ctx, cwd) {
     let best
     let bestLength = -1
     for (const workspace of workspaces) {
+      if (!workspace.path) continue
       const root = normalizePath(workspace.path)
-      const hit = target === root || target.startsWith(`${root}\\`) || target.startsWith(`${root}/`)
-      if (hit && root.length > bestLength) {
+      if (target === root) return { workspace, sameDirectory: true }
+      if (target.startsWith(`${root}\\`) && root.length > bestLength) {
         best = workspace
         bestLength = root.length
       }
     }
-    return best
-  } catch {
-    return undefined
+    return { workspace: best, sameDirectory: false }
+  } catch (error) {
+    ctx.logger?.warn?.(`session_handoff could not resolve the source workspace: ${String(error)}`)
+    return {}
   }
 }
 
@@ -1056,7 +1075,10 @@ async function findExistingHandoff(directory, sessionId, labels) {
  * that no longer exists after a restart, so durability is read from the Session
  * listing's `persisted` flag; the live-Agent probe stays only as a last resort.
  */
-async function probeHandoffTarget(ctx, sessionId) {
+async function probeHandoffTarget(ctx, sourceId, sessionId) {
+  if (workspaceMatches(ctx, sourceId, sessionId) === false) {
+    return { durable: false, reason: 'it is not in the expected workspace' }
+  }
   const query = serviceOf(ctx, 'sessionQuery')
   if (query !== undefined && typeof query.listSessions === 'function') {
     try {
@@ -1067,13 +1089,7 @@ async function probeHandoffTarget(ctx, sessionId) {
         if (record.live === true) return { durable: false, reason: 'its Agent is still in memory but its stored log is gone' }
         return { durable: false, reason: 'neither a stored log nor a live Agent remains' }
       }
-      // A stored log alone is not enough. A Session whose workspace attach was
-      // refused still writes a log to disk, but no workspace lists it and the UI
-      // cannot open it, so reusing it strands the user exactly like a deleted log.
-      const held = await workspaceHolds(ctx, sessionId)
-      if (held === false) return { durable: false, reason: 'its stored log exists but no workspace holds it' }
-      if (held === true) return { durable: true, reason: 'its stored log is present and a workspace holds it' }
-      return { durable: true, reason: 'its stored log is present (workspace membership unverified)' }
+      return { durable: true, reason: 'its stored log is present' }
     } catch (error) {
       ctx.logger?.warn?.(`session_handoff: listing Sessions to verify ${sessionId} failed (${String(error)}); falling back to a live-Agent probe`)
     }
@@ -1083,10 +1099,7 @@ async function probeHandoffTarget(ctx, sessionId) {
     try {
       const snapshot = await persistence.stat(sessionId)
       if (snapshot === undefined) return { durable: false, reason: 'persistence reports no stored log' }
-      const held = await workspaceHolds(ctx, sessionId)
-      if (held === false) return { durable: false, reason: 'its stored log exists but no workspace holds it' }
-      if (held === true) return { durable: true, reason: 'persistence reports a stored log and a workspace holds it' }
-      return { durable: true, reason: 'persistence reports a stored log (workspace membership unverified)' }
+      return { durable: true, reason: 'persistence reports a stored log' }
     } catch (error) {
       ctx.logger?.warn?.(`session_handoff: stat of previous new Session ${sessionId} failed (${String(error)}); falling back to a live-Agent probe`)
     }
@@ -1100,11 +1113,6 @@ async function probeHandoffTarget(ctx, sessionId) {
     if (resolved !== null && typeof resolved === 'object' && 'error' in resolved) {
       return { durable: false, reason: `resolveAgent reported ${String(resolved.error?.message ?? resolved.error)}` }
     }
-    // A live Agent can still be unreachable in the sidebar when its workspace
-    // attach was refused, so the membership check applies on this path too.
-    const held = await workspaceHolds(ctx, sessionId)
-    if (held === false) return { durable: false, reason: 'a live Agent remains but no workspace holds it' }
-    if (held === true) return { durable: true, reason: 'a live Agent remains and a workspace holds it' }
     return { durable: true, reason: 'resolveAgent returned a live Agent (durability unverified)' }
   } catch (error) {
     return { durable: false, reason: `resolveAgent failed: ${String(error)}` }
@@ -1354,7 +1362,7 @@ async function applyFreshSessionModel(sessionController, sessionId, choice) {
 /** Perform the handoff: document, fresh Session, continuation prompt. */
 async function performHandoff(options) {
   const { ctx, config, session, args, exec, getPressureState } = options
-  const cwd = session.header.cwd ?? process.cwd()
+  const cwd = serviceOf(ctx, 'workingDirectory')?.get?.(session) ?? session.header.cwd ?? process.cwd()
   const labels = LABELS[config.language] ?? LABELS.zh
   const now = new Date()
   const state = (typeof getPressureState === 'function' ? getPressureState(session) : undefined) ?? {
@@ -1433,7 +1441,7 @@ async function performHandoff(options) {
     : undefined
   let previousTarget
   if (recordedId !== undefined && !forceNew) {
-    previousTarget = await probeHandoffTarget(ctx, recordedId)
+    previousTarget = await probeHandoffTarget(ctx, session.id, recordedId)
     if (!previousTarget.durable) {
       ctx.logger?.warn?.(`session_handoff: previous new Session ${recordedId} cannot be reused because ${previousTarget.reason}; creating a replacement`)
     }
@@ -1456,6 +1464,7 @@ async function performHandoff(options) {
       message,
     }
   }
+  const preset = requestedPreset ?? serviceOf(ctx, 'agentPresets')?.presetForSession?.(session) ?? session.header.agentPreset
   await mkdir(directory, { recursive: true })
   const stamp = now.toISOString().replace(/[:.]/g, '-')
   const safeSession = session.id.slice(-8).replace(/[^a-zA-Z0-9_-]/g, '') || 'session'
@@ -1463,7 +1472,7 @@ async function performHandoff(options) {
   let transcriptPath
   if (config.transcript) {
     try {
-      const events = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      const events = typeof session.readEvents === 'function' ? await session.readEvents() : session.snapshotEvents?.() ?? []
       const transcript = buildTranscriptMarkdown({ session, cwd, now, config, events })
       transcriptPath = join(directory, `handoff-${stamp}-${safeSession}.transcript.md`)
       await writeFile(transcriptPath, transcript, 'utf8')
@@ -1477,16 +1486,14 @@ async function performHandoff(options) {
   const subagentStats = subagentCounters(subagents, config)
 
   const modelLabel = modelChoice !== undefined ? `${modelChoice.provider}/${modelChoice.model}` : undefined
-  const markdown = buildHandoffMarkdown({ args: normalized, session, cwd, now, config, state, transcriptPath, preset: requestedPreset, model: modelLabel, subagents })
+  const markdown = buildHandoffMarkdown({ args: normalized, session, cwd, now, config, state, transcriptPath, preset, model: modelLabel, subagents })
   const handoffPath = join(directory, `handoff-${stamp}-${safeSession}.md`)
   await writeFile(handoffPath, markdown, 'utf8')
 
   let created
   let presetDropped = false
   let attachNote
-  const workspace = workspaceFor(ctx, cwd)
-  const sameDirectory = workspace !== undefined && workspace.path.replace(/[\\/]+$/, '').toLowerCase() === cwd.replace(/[\\/]+$/, '').toLowerCase()
-  const preset = requestedPreset ?? session.header.agentPreset
+  const { workspace, sameDirectory } = workspaceFor(ctx, session.id, cwd)
   const createFreshSession = async () => {
     const request = sameDirectory ? { workspaceId: workspace.id } : { cwd }
     if (preset !== undefined && !presetDropped) request.agentPreset = preset
@@ -1495,14 +1502,12 @@ async function performHandoff(options) {
       throw new Error('sessionController.create returned no sessionId')
     }
     if (workspace !== undefined && !sameDirectory) {
-      // A workspace only accepts Sessions whose cwd is its own root. When the old
-      // Session ran in a subdirectory (F:\project\notes inside F:\project) the
-      // attach is refused, but the new Session already exists with the right cwd,
-      // so keep it and report the grouping mismatch instead of failing the handoff.
+      // create() accepts either cwd or workspaceId. Keep the cwd and attach
+      // separately; older registries may refuse a subdirectory.
       try {
         await workspace.attachSession?.(answer.sessionId)
       } catch (error) {
-        attachNote = `- Workspace: the new Session works in ${cwd}, a subdirectory of the workspace rooted at ${workspace.path}, so DSH keeps it out of that workspace (${String(error)})`
+        attachNote = `- Workspace: the new Session works in ${cwd} but could not join workspace ${workspace.id} (${String(error)})`
       }
     }
     return answer
