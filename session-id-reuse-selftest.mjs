@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { installSessionIdReuse } from './session-id-reuse.js'
+import { apply } from './index.js'
 
 const model = { api: 'openai-responses', baseUrl: 'https://example.invalid/v1' }
 class PiAiAdapter {
@@ -43,7 +44,12 @@ const ctx = {
     return () => { llm[method] = original[method] }
   },
 }
-const dispose = installSessionIdReuse(ctx, () => config, session => ({ step: session.step }))
+const changes = []
+const dispose = installSessionIdReuse(ctx, () => config, session => ({ step: session.step }), id => {
+  changes.push(id)
+  if (id === 'old-endpoint') throw new Error('observer failed')
+})
+const info = dispose.get
 function enable(value) {
   config.sessionIdReuseEnabled = value
   events.emit('loader/volatile-update', [['sessionIdReuseEnabled']])
@@ -79,10 +85,17 @@ async function request(id, step = 1, extra = {}, header = {}, adapter = pi, prep
 }
 
 assert.equal(await request('disabled'), 'disabled')
+assert.equal(info('disabled'), undefined)
 status('disabled', 'idle')
 enable(true)
+assert.deepEqual(changes, [undefined])
 assert.equal(await request('short'), 'short')
+assert.deepEqual(changes, [undefined, 'short'])
+const beforeRequest = Date.now()
 assert.equal(await request('short', 19), 'short')
+const { at, ...short } = info('short')
+assert.ok(at >= beforeRequest && at <= Date.now())
+assert.deepEqual(short, { status: 'own', cacheId: 'short', reason: 'noMatch', threshold: 20, model: 'm', api: model.api })
 assert.equal(await request('parallel'), 'parallel') // still running, not a candidate
 status('short', 'idle')
 assert.equal(await request('other-directory', 1, {}, { cwd: '/other' }), 'other-directory')
@@ -95,13 +108,27 @@ pi.snapshot = { models: { getModel: () => ({ ...model, baseUrl: 'https://other.i
 assert.equal(await request('other-url'), 'other-url')
 status('other-url', 'idle')
 // A provider reload between preparation and dispatch must not mix endpoints.
+const beforeLoan = Date.now()
 assert.equal(await request('old-endpoint', 1, {}, {}, pi, await earlier), 'short')
+const loan = info('old-endpoint')
+assert.ok(loan.at >= beforeLoan && loan.at <= Date.now())
+assert.deepEqual(loan, {
+  status: 'reused', cacheId: 'short', sourceId: 'short', sourceSteps: 19, threshold: 20,
+  model: 'm', api: model.api, at: loan.at,
+})
+assert.ok(Object.isFrozen(loan))
+assert.deepEqual(info('short'), { status: 'lent', cacheId: 'short', targetId: 'old-endpoint', model: 'm', api: model.api, at: loan.at })
+assert.deepEqual(changes.slice(-2), ['short', 'old-endpoint'])
 assert.equal(await request('new-endpoint'), 'other-url')
+assert.doesNotMatch(JSON.stringify(info('new-endpoint')), /https|baseUrl|scope|other.invalid/)
 status('old-endpoint', 'idle')
 pi.snapshot = { models: { getModel: () => ({ ...model, api: 'openai-completions' }) } }
 assert.equal(await request('other-api'), 'other-api')
 pi.snapshot = { models: { getModel: () => ({ ...model, api: 'unknown' }) } }
 assert.equal(await request('unknown'), 'unknown')
+assert.equal(info('unknown').status, 'unsupported')
+assert.equal(info('unknown').reason, 'api')
+assert.equal(info('unknown').cacheId, undefined)
 status('unknown', 'idle')
 assert.equal(await request('unknown-next'), 'unknown-next')
 pi.snapshot = first
@@ -109,17 +136,38 @@ assert.equal(await request('child', 1, {}, { origin: 'subagent', parentSession: 
 assert.equal(await request('seeded', 1, {}, { isSeeded: true }), 'seeded')
 assert.equal(await request('title', 1, { purpose: 'session-title' }), 'title')
 assert.equal(await request('direct', 1, {}, {}, new DeepSeekAdapter()), 'direct')
+assert.equal(info('child').reason, 'session')
+assert.equal(info('seeded').reason, 'session')
+assert.equal(info('title'), undefined)
+assert.equal(info('direct').status, 'unsupported')
+assert.equal(info('direct').cacheId, undefined)
 assert.equal(await request('resumed', 3), 'resumed')
+assert.equal(info('resumed').reason, 'notFirst')
 assert.deepEqual(await Promise.all([request('next'), request('concurrent')]), ['short', 'concurrent'])
+const next = info('next')
+assert.equal(next.sourceId, 'old-endpoint')
+assert.equal(next.cacheId, 'short')
+assert.equal(info('old-endpoint').targetId, 'next')
+assert.equal(info('short').targetId, 'old-endpoint')
+assert.equal(await request('next', 1, { purpose: 'session-title' }), 'next')
+assert.equal(info('next'), next)
 sessions.get('short').cwd = '/elsewhere'
 const resumed = await request('short', 20)
 assert.notEqual(resumed, 'short') // donated ID belongs to next now
+assert.equal(info('short').status, 'fresh')
+assert.equal(info('short').cacheId, resumed)
 sessions.get('short').cwd = '/w'
 assert.equal(await request('short', 21), resumed)
 assert.equal(await request('short', 22, { model: 'other' }), resumed)
 assert.equal(await request('next'), 'short') // retry
+assert.equal(info('next'), next)
 assert.notEqual(await request('next', 2, { model: 'other' }), 'short')
+assert.deepEqual(info('next'), { status: 'own', cacheId: 'next', reason: 'route', model: 'other', api: model.api, at: info('next').at })
+assert.equal(await request('next', 2, {}, {}, new DeepSeekAdapter()), 'next')
+assert.equal(info('next').status, 'unsupported')
+assert.equal(info('next').cacheId, undefined)
 assert.equal(await request('next', 3), 'short') // switching back restores the original route's binding
+assert.deepEqual(info('next'), next)
 assert.equal(await request('next', 20), 'short') // never switch mid-session
 close('next')
 assert.equal(await request('at-limit'), 'at-limit')
@@ -146,6 +194,9 @@ assert.notEqual(await request('borrower', 3), 'after-resume')
 assert.equal(await request('third', 2), 'after-resume')
 status('third', 'idle')
 enable(false)
+assert.equal(changes.at(-1), undefined)
+assert.equal(info('third'), undefined)
+assert.equal(info('short'), undefined)
 assert.equal(await request('third', 3), 'third')
 enable(true)
 assert.equal(await request('fresh'), 'fresh')
@@ -157,11 +208,14 @@ events.emit('loader/volatile-update', [['sessionIdReuseThreshold']])
 assert.equal(await request('custom-limit'), 'custom-limit')
 close('custom-limit')
 assert.equal(await request('from-closed'), 'custom-limit')
+assert.equal(info('custom-limit').status, 'lent')
+assert.equal(info('from-closed').threshold, 2)
 config.sessionIdReuseThreshold = 1
 status('from-closed', 'idle')
 assert.equal(await request('minimum'), 'minimum')
 config.sessionIdReuseThreshold = 2
 assert.equal(await request('no-step', 0), 'no-step')
+assert.equal(info('no-step').status, 'unknown')
 status('no-step', 'idle')
 assert.equal(await request('no-donor'), 'no-donor')
 assert.equal(llm.adapterStream({ sessionId: 'from-closed' }).sessionId, 'from-closed') // unprepared
@@ -178,17 +232,98 @@ for (let i = 0; i <= 64; i++) {
   await request(`closed-${i}`, 1, {}, { cwd: `/closed-${i}` })
   close(`closed-${i}`)
 }
+assert.equal(info('closed-0'), undefined)
+assert.equal(info('closed-1').status, 'own')
+for (let i = 0; i <= 64; i++) {
+  await request(`unsupported-${i}`, 1, {}, {}, new DeepSeekAdapter())
+  close(`unsupported-${i}`)
+}
+assert.equal(info('unsupported-0'), undefined)
+assert.equal(info('closed-1'), undefined) // observing unsupported calls cannot evict an eligible binding
 assert.equal(await request('evicted', 1, {}, { cwd: '/closed-0' }), 'evicted')
 assert.equal(await request('retained', 1, {}, { cwd: '/closed-1' }), 'closed-1')
+assert.equal(info('closed-1').targetId, 'retained')
 assert.equal(await request('most-recent', 2), 'newer') // live bindings are never evicted
+pi.snapshot = { models: { getModel: () => { throw new Error('unavailable catalog') } } }
+assert.equal(await request('most-recent', 3), 'most-recent')
+assert.equal(info('most-recent').status, 'unknown')
+assert.equal(info('most-recent').cacheId, undefined)
+pi.snapshot = first
 dispose()
+assert.equal(info('retained'), undefined)
 assert.deepEqual(llm, original)
 assert.deepEqual(events.eventNames(), [])
 
+const unsupported = installSessionIdReuse({ ...ctx, accessor: undefined }, () => config)
+assert.deepEqual(unsupported.get('session'), { status: 'unsupported', reason: 'host' })
+enable(false)
+assert.equal(unsupported.get('session'), undefined)
+unsupported()
+
 // A conflicting accessor must not leave half the interception installed.
+enable(true)
 assert.throws(() => installSessionIdReuse({ ...ctx, accessor(name, hooks) {
   if (name === 'llm:adapterStream') throw new Error('conflicting accessor')
   return ctx.accessor(name, hooks)
 } }, () => config), /conflicting accessor/)
 assert.deepEqual(llm, original)
+
+// Run both the dispatch hook and its owner-only feed. A loan refreshes an idle
+// donor even if the donor's log receives no new events.
+{
+  let route, cleanup
+  const services = {
+    sessionProjections: { register: () => ({ stateOf: session => ({ step: session.step }) }) },
+    connection: { fetch: { register(entry) { route = entry; return () => { route = undefined } } } },
+  }
+  await apply({ ...ctx, get: name => services[name] ?? ctx.get(name), effect: setup => { cleanup = setup() } }, config)
+  assert.deepEqual(route.methods, ['GET'])
+  assert.equal(route.path, '/api/session-handoff/reuse')
+  const url = `http://localhost${route.path}`
+  assert.equal((await route.fetch(new Request(url))).status, 400)
+  const open = async (id, signal) => {
+    const response = await route.fetch(new Request(`${url}?session=${id}`, { signal }))
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.headers.get('content-type'), 'text/event-stream')
+    return response.body.getReader()
+  }
+  const read = async reader => JSON.parse(new TextDecoder().decode((await reader.read()).value).slice(6))
+  const abort = new AbortController()
+  const donor = await open('source', abort.signal)
+  assert.deepEqual(await read(donor), [['source', null]])
+  await request('unrelated')
+  await request('source')
+  assert.equal((await read(donor))[0][1].status, 'own')
+  status('source', 'idle')
+  const split = await open('source&session=target')
+  await read(split)
+  const slow = await open('target')
+  const cacheId = await request('target')
+  assert.equal((await read(donor))[0][1].targetId, 'target')
+  const pair = new Map(await read(split))
+  assert.equal(pair.get('source').targetId, 'target')
+  assert.equal(pair.get('target')?.sourceId, 'source', 'a loan updates both panes in one snapshot')
+  assert.deepEqual(await read(slow), [['target', null]])
+  assert.equal((await read(slow))[0][1].cacheId, cacheId)
+  await slow.cancel()
+  const target = await open('target')
+  const [[id, details]] = await read(target)
+  assert.equal(id, 'target')
+  assert.equal(details.cacheId, cacheId)
+  assert.equal(details.sourceId, 'source')
+  assert.equal(details.status, 'reused')
+  abort.abort()
+  assert.equal((await donor.read()).done, true)
+  enable(false)
+  assert.deepEqual(await read(target), [['target', null]])
+  assert.deepEqual(await read(split), [['source', null], ['target', null]])
+  await split.cancel()
+  await target.cancel()
+  const remaining = await open('source')
+  await read(remaining)
+  cleanup()
+  assert.equal((await remaining.read()).done, true)
+  assert.equal(route, undefined)
+  assert.deepEqual(events.eventNames(), [])
+}
 console.log('session ID reuse selftest: ok')

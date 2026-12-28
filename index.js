@@ -1585,6 +1585,54 @@ function readPressureState(handle, projections, session) {
   return undefined
 }
 
+// A loan changes the idle donor without appending a Session event. Keep those
+// IDs out of durable projections and send only the open panes' current records
+// over Connection's authenticated, owner-only exact Fetch route.
+function registerReuseFeed(connection, watchers, read) {
+  const unregister = connection.fetch.register({
+    path: '/api/session-handoff/reuse', methods: ['GET'], requestBody: 'buffered',
+    async fetch(request) {
+      const ids = new Set(new URL(request.url).searchParams.getAll('session').filter(Boolean))
+      if (!ids.size) return new Response(null, { status: 400 })
+      const { signal } = request
+      let stop, flush
+      let dirty = true
+      const body = new ReadableStream({
+        start(controller) {
+          function push(id) {
+            if (dirty || (id !== undefined && !ids.has(id))) return
+            // Dispatch updates both sides of a loan synchronously. Publish them together.
+            dirty = true
+            queueMicrotask(flush)
+          }
+          flush = () => {
+            if (!dirty || controller.desiredSize <= 0) return
+            dirty = false
+            const snapshot = Array.from(ids, key => [key, read(key) ?? null])
+            controller.enqueue(Buffer.from(`data: ${JSON.stringify(snapshot)}\n\n`))
+          }
+          stop = (close = true) => {
+            if (!watchers.delete(push)) return
+            signal.removeEventListener('abort', stop)
+            if (close) controller.close()
+          }
+          watchers.set(push, stop)
+          if (signal.aborted) return stop()
+          signal.addEventListener('abort', stop, { once: true })
+        },
+        // Initial snapshot, or the latest state when a slow reader catches up.
+        pull() { flush() },
+        cancel() { stop(false) },
+      })
+      return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
+    },
+  })
+  return () => {
+    for (const stop of watchers.values()) stop()
+    return unregister()
+  }
+}
+
 /** Register the pressure projection. */
 function registerProjection(ctx, getConfig, getPresets, getModels) {
   const projections = serviceOf(ctx, 'sessionProjections')
@@ -1594,7 +1642,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 4,
+    stateVersion: 5,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1610,6 +1658,11 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           ratio: assessment.ratio,
           effectiveRatio: assessment.effectiveRatio,
           cacheHit: assessment.cacheHit,
+          reuseEnabled: config.sessionIdReuseEnabled,
+          cacheStats: state.reportedPromptTokens > 0 ? {
+            readTokens: state.cacheReadTokens,
+            hitRate: state.cacheReadTokens / state.reportedPromptTokens,
+          } : null,
           tokenCount: assessment.tokenCount,
           tokenLevel: assessment.tokenLevel,
           ratioLevel: assessment.ratioLevel,
@@ -1666,6 +1719,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       totalTokens: 0,
       inputTokens: 0,
       cacheReadTokens: 0,
+      reportedPromptTokens: 0,
       handoffPending: [],
       handoffSucceeded: false,
       newSessionId: null,
@@ -1690,6 +1744,9 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const cacheRead = Number(usage.cacheReadTokens) || 0
           const cacheWrite = Number(usage.cacheWriteTokens) || 0
           const prompt = uncached + cacheRead + cacheWrite
+          // An omitted counter is not a reported zero. Exclude unreported
+          // requests from the display ratio without changing pressure scoring.
+          const reported = Number.isFinite(usage.cacheReadTokens) && usage.cacheReadTokens >= 0
           const output = Number(usage.outputTokens) || 0
           const total = Number(usage.totalTokens) || prompt + output
           return {
@@ -1698,7 +1755,8 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             lastCacheHit: prompt > 0 ? cacheRead / prompt : 1,
             totalTokens: state.totalTokens + total,
             inputTokens: state.inputTokens + prompt,
-            cacheReadTokens: state.cacheReadTokens + cacheRead,
+            cacheReadTokens: state.cacheReadTokens + (reported ? cacheRead : 0),
+            reportedPromptTokens: state.reportedPromptTokens + (reported ? prompt : 0),
           }
         }
         case 'tool/call': {
@@ -1831,7 +1889,19 @@ export async function apply(ctx, rawConfig) {
     }
 
     if (typeof ctx.on === 'function') {
-      install('session ID reuse', () => installSessionIdReuse(ctx, getConfig, getPressureState))
+      const watchers = new Map()
+      let reuse
+      install('session ID reuse', () => {
+        reuse = installSessionIdReuse(ctx, getConfig, getPressureState, id => {
+          for (const push of watchers.keys()) push(id)
+        })
+        return reuse
+      })
+      install('session ID status', () => {
+        const connection = serviceOf(ctx, 'connection')
+        if (!connection?.fetch?.register) return
+        return registerReuseFeed(connection, watchers, id => reuse?.get(id))
+      })
       install('content redaction', () => installContentRedaction(ctx, getConfig))
     }
 

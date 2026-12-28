@@ -65,7 +65,28 @@ window.__ModuleLoader__.load({
         cacheHint: '命中率越低，越早提示。设为 0 关闭，最大为 4。',
         cacheGroup: '模型上下文缓存',
         sessionIdReuseEnabled: '会话 ID 复用',
-        reuseHint: '仅支持兼容的 pi-ai 接口，DeepSeek 官方直连不复用。会话空闲且累计步数低于阈值时，工作区、目录、提供方和模型都相同的新会话可复用其上游缓存 ID。本地会话 ID 和历史不变。',
+        reuseHint: '支持 OpenAI Chat Completions、Responses、Codex、Azure OpenAI Responses 及兼容接口，不支持 DeepSeek 官方直连。工作区、目录、提供方、模型、接口和地址相同时，新会话首步可沿用低于步数阈值的空闲会话的缓存 ID。本地 ID 和历史不变。点击输入框下方的复用状态查看详情。',
+        reuse_reused: '已复用', reuse_own: '未复用', reuse_fresh: '新分配', reuse_lent: '已借出',
+        reuse_waiting: '等待请求', reuse_unsupported: '不支持复用', reuse_unknown: '暂无记录',
+        why_reused: '最近一次主请求使用了其他会话的缓存 ID。',
+        why_lent: '原缓存 ID 已借给其他会话，下次请求将重新确定缓存 ID。',
+        why_fresh: '原 ID 已借出，最近一次主请求使用了新分配的缓存 ID。',
+        why_waiting: '发起首次模型请求后，可在这里查看复用结果。',
+        why_noMatch: '没有符合条件的空闲短会话。',
+        why_notFirst: '仅在新会话的第一步尝试复用。',
+        why_route: '请求环境已变化，本次未使用借入的 ID。',
+        why_api: '当前模型接口不支持复用。',
+        why_session: '仅普通顶层会话支持复用，不包括子会话和预置历史会话。',
+        why_host: '当前版本的宿主不支持会话 ID 复用。',
+        why_unknown: '没有可核实的请求记录，暂时无法判断是否复用。',
+        upstreamId: '上游缓存 ID', previousId: '原缓存 ID', localId: '本地会话 ID',
+        copy: '复制', copied: '已复制', copyFailed: '复制失败，请手动选择 ID 复制。',
+        reuseSource: '来源会话', reuseTarget: '借给会话', sourceSteps: '来源步数 / 阈值',
+        relatedUnavailable: '会话不可用', relatedFailed: '暂时无法打开此会话。',
+        requestModel: '请求模型', requestApi: '接口类型',
+        reusedAt: '复用时间', lentAt: '借出时间', requestAt: '请求时间',
+        sessionCache: '本会话缓存统计', cacheRate: '缓存命中率', cacheReads: '缓存读取',
+        noStats: '暂无数据', cacheNote: '按服务商返回的用量统计。ID 复用不代表缓存命中。',
         sessionIdReuseThreshold: '复用步数阈值',
         badReuseThreshold: '复用步数阈值必须是正整数。',
         privacyGroup: '隐私保护',
@@ -184,7 +205,28 @@ window.__ModuleLoader__.load({
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
         cacheGroup: 'Model context cache',
         sessionIdReuseEnabled: 'Reuse session IDs',
-        reuseHint: 'Compatible pi-ai APIs only, not direct DeepSeek connections. A new session can reuse the upstream cache ID of an idle session below the step threshold if the workspace, directory, provider and model match. Local IDs and histories stay separate.',
+        reuseHint: 'Supports OpenAI Chat Completions, Responses, Codex, Azure OpenAI Responses and compatible APIs, not direct DeepSeek connections. A new session can reuse an idle session’s cache ID on its first step if the idle session is below the step limit and the workspace, directory, provider, model, API and endpoint match. Local IDs and histories stay separate. Click the status below the composer for details.',
+        reuse_reused: 'Reused', reuse_own: 'Not reused', reuse_fresh: 'New ID', reuse_lent: 'Lent out',
+        reuse_waiting: 'Awaiting request', reuse_unsupported: 'Unsupported', reuse_unknown: 'No record',
+        why_reused: 'The last main request used another session’s cache ID.',
+        why_lent: 'Another session borrowed the previous cache ID. The next request will determine which ID to use.',
+        why_fresh: 'The original ID was lent out. The last main request used a newly assigned cache ID.',
+        why_waiting: 'The result will appear after the first model request.',
+        why_noMatch: 'No eligible idle session was available.',
+        why_notFirst: 'Only the first step of a new session can borrow an ID.',
+        why_route: 'The request environment changed. This request did not use the borrowed ID.',
+        why_api: 'This model API does not support reuse.',
+        why_session: 'Only ordinary top-level sessions are eligible, not child sessions or those with seeded history.',
+        why_host: 'This version of the host does not support session ID reuse.',
+        why_unknown: 'No request record is available to verify reuse.',
+        upstreamId: 'Upstream cache ID', previousId: 'Previous cache ID', localId: 'Local session ID',
+        copy: 'Copy', copied: 'Copied', copyFailed: 'Could not copy. Select the ID and copy it manually.',
+        reuseSource: 'Borrowed from', reuseTarget: 'Lent to', sourceSteps: 'Source steps / limit',
+        relatedUnavailable: 'Session unavailable', relatedFailed: 'Could not open this session.',
+        requestModel: 'Request model', requestApi: 'API',
+        reusedAt: 'Reused at', lentAt: 'Lent at', requestAt: 'Requested at',
+        sessionCache: 'Session cache usage', cacheRate: 'Cache hit rate', cacheReads: 'Cache reads',
+        noStats: 'No data', cacheNote: 'Based on usage reported by the provider. Reusing an ID does not guarantee a cache hit.',
         sessionIdReuseThreshold: 'Step threshold for reuse',
         badReuseThreshold: 'The step threshold for reuse must be a positive integer.',
         privacyGroup: 'Privacy',
@@ -594,10 +636,178 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // Share one event stream across split panes. Reopening after a disconnect
+    // or a change of sessions always starts with a fresh snapshot.
+    function createReuseFeed() {
+      const listeners = new Map()
+      let source
+      let records = new Map()
+      function publish(next) {
+        records = next
+        for (const notify of listeners.keys()) notify()
+      }
+      function connect() {
+        source?.close()
+        source = undefined
+        const ids = new Set(listeners.values())
+        for (const id of records.keys()) if (!ids.has(id)) records.delete(id)
+        if (!ids.size || !window.EventSource) return
+        const query = new URLSearchParams()
+        for (const id of ids) query.append('session', id)
+        try {
+          source = new window.EventSource(`/api/session-handoff/reuse?${query}`)
+        } catch {
+          publish(new Map())
+          return
+        }
+        const stream = source
+        stream.onmessage = event => {
+          if (source === stream) publish(new Map(JSON.parse(event.data)))
+        }
+        stream.onerror = () => {
+          if (source === stream) publish(new Map())
+        }
+      }
+      return {
+        subscribe(id, notify) {
+          listeners.set(notify, id)
+          connect()
+          return () => { if (listeners.delete(notify)) connect() }
+        },
+        get: id => records.get(id),
+        dispose() { listeners.clear(); connect() },
+      }
+    }
+
+    function useReuseStatus({ sessionId, reuseFeed, form }, view) {
+      const saved = React.useSyncExternalStore(
+        React.useCallback(notify => form?.subscribe?.(notify) ?? (() => {}), [form]),
+        () => {
+          const current = form?.getSnapshot?.()
+          return current?.status === 'ready' ? current.value?.sessionIdReuseEnabled : undefined
+        },
+      )
+      const enabled = saved ?? view?.reuseEnabled
+      const record = React.useSyncExternalStore(
+        React.useCallback(notify => enabled ? reuseFeed.subscribe(sessionId, notify) : () => {}, [enabled, sessionId, reuseFeed]),
+        () => reuseFeed.get(sessionId),
+      )
+      if (!enabled) return null
+      return record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }
+    }
+
+    function IdRow({ label, id, t }) {
+      const [feedback, setFeedback] = React.useState('')
+      React.useEffect(() => {
+        if (feedback !== 'copied') return
+        const timer = setTimeout(() => setFeedback(''), 1600)
+        return () => clearTimeout(timer)
+      }, [feedback])
+      async function copy() {
+        try {
+          await navigator.clipboard.writeText(id)
+          setFeedback('copied')
+        } catch {
+          setFeedback('copyFailed')
+        }
+      }
+      const action = t(feedback === 'copied' ? 'copied' : 'copy')
+      return h('div', { className: 'dsh-reuse-id' },
+        h('div', { className: 'dsh-handoff-prompt-head' }, h('span', null, label),
+          h('button', { type: 'button', className: 'dsh-handoff-link', onClick: copy,
+            'aria-label': `${action} ${label}`, 'aria-live': 'polite' }, action)),
+        h('code', null, id),
+        feedback === 'copyFailed' && h('span', { role: 'alert' }, t(feedback)))
+    }
+
+    function RelatedSession({ id, useSessions, useSessionAccess, getUiWorkspace, t, close }) {
+      const allowed = useSessionAccess?.(id, 'session/follow')
+      const title = useSessions?.(list => allowed && list.byId[id] ? list.projectionsBySession[id]?.values.title || id : null)
+      const [error, setError] = React.useState(false)
+      if (!title) return t('relatedUnavailable')
+      const workspace = getUiWorkspace?.()
+      if (!workspace?.openSession) return title
+      function jump() {
+        try {
+          workspace.openSession(id)
+          close()
+        } catch {
+          setError(true)
+        }
+      }
+      return h('span', null,
+        h('button', { type: 'button', className: 'dsh-handoff-link', title: id, onClick: jump }, `${title} ↗`),
+        error && h('span', { role: 'alert' }, t('relatedFailed')))
+    }
+
+    const API_NAMES = {
+      'openai-completions': 'OpenAI Chat Completions', 'openai-responses': 'OpenAI Responses',
+      'openai-codex-responses': 'Codex Responses', 'azure-openai-responses': 'Azure OpenAI Responses',
+    }
+
+    function ReuseEntry({ reuse, stats, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
+      const { status, cacheId, reason, sourceId, targetId, sourceSteps, threshold, api, model, at } = reuse
+      const pop = React.useRef(null)
+      React.useEffect(() => {
+        const node = pop.current
+        if (!node) return
+        // Other dock entries can leave less than one panel width to our left.
+        const fit = () => {
+          const edge = node.offsetParent?.getBoundingClientRect().right
+          if (edge != null) node.style.right = `${Math.min(0, edge - node.offsetWidth - 12)}px`
+        }
+        fit()
+        window.addEventListener('resize', fit)
+        return () => window.removeEventListener('resize', fit)
+      }, [expanded, status])
+      const lent = status === 'lent'
+      const related = lent ? targetId : sourceId
+      const color = status === 'reused' ? LEVEL_COLOR.low : status === 'fresh' || lent ? LEVEL_COLOR.watch : LEVEL_COLOR.manual
+      const label = t(`reuse_${status}`)
+      const title = `${t('sessionIdReuseEnabled')} · ${label}${cacheId ? ` · ${cacheId.slice(0, 8)}` : ''}`
+      const why = reason || (status === 'own' ? 'unknown' : status === 'unsupported' ? 'api' : status)
+      const row = (key, value) => h('div', { className: 'dsh-reuse-row' }, h('span', null, t(key)), h('span', null, value))
+      const close = () => { toggle(); trigger.current?.focus() }
+      return h('div', { className: 'dsh-reuse-entry' },
+        h('button', { type: 'button', className: 'dsh-handoff-bar dsh-reuse-trigger', ref: trigger,
+          style: { color }, 'aria-expanded': expanded, 'aria-haspopup': 'dialog', 'aria-label': title, title, onClick: toggle },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', stroke: 'currentColor', fill: 'none',
+            strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': 'true' },
+            h('path', { d: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l2-2' })),
+          h('span', { className: 'dsh-handoff-title' }, label),
+          cacheId && h('code', null, cacheId.slice(0, 8))),
+        expanded && h('div', { className: 'dsh-handoff-pop dsh-reuse-pop', ref: pop, role: 'dialog', 'aria-label': t('sessionIdReuseEnabled') },
+          h('div', { className: 'dsh-handoff-pop-head' },
+            h('strong', null, t('sessionIdReuseEnabled')),
+            h('button', { type: 'button', className: 'dsh-handoff-icon-button', autoFocus: true, 'aria-label': t('close'), onClick: close }, '×')),
+          h('div', { className: 'dsh-handoff-status-copy' },
+            h('strong', { style: { color } }, label), h('p', null, t(`why_${why}`))),
+          cacheId && h(IdRow, { key: `cache:${cacheId}`, label: t(lent ? 'previousId' : 'upstreamId'), id: cacheId, t }),
+          h(IdRow, { key: sessionId, label: t('localId'), id: sessionId, t }),
+          related && row(lent ? 'reuseTarget' : 'reuseSource', h(RelatedSession, {
+            key: related, id: related, useSessions, useSessionAccess, getUiWorkspace, t, close })),
+          threshold != null && (sourceSteps != null ? row('sourceSteps', `${sourceSteps} / ${threshold}`) : row('sessionIdReuseThreshold', threshold)),
+          model && row('requestModel', model),
+          api && row('requestApi', API_NAMES[api] || api),
+          at != null && row(lent ? 'lentAt' : status === 'reused' ? 'reusedAt' : 'requestAt', new Date(at).toLocaleString()),
+          h('div', { className: 'dsh-reuse-stats' },
+            h('strong', null, t('sessionCache')),
+            stats ? h('div', null,
+              row('cacheRate', `${(stats.hitRate * 100).toFixed(1)}%`),
+              row('cacheReads', `${stats.readTokens.toLocaleString()} tokens`),
+              h('div', { className: 'dsh-handoff-track', 'aria-hidden': 'true' },
+                h('span', { className: 'dsh-handoff-fill', style: { width: `${stats.hitRate * 100}%`, background: LEVEL_COLOR.low } })))
+              : h('span', null, t('noStats')),
+            h('p', { className: 'dsh-handoff-note' }, t('cacheNote')))))
+    }
+
     function HandoffStrip(props) {
       const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions } = props
       const view = useProjection(PROJECTION_KEY)
-      const [open, setOpen] = React.useState(false)
+      const reuse = useReuseStatus(props, view)
+      const [panel, setPanel] = React.useState('')
+      const open = panel === 'handoff'
+      const reuseTrigger = React.useRef(null)
       const [sent, setSent] = React.useState(false)
       const [preset, setPreset] = React.useState('')
       const [model, setModel] = React.useState('')
@@ -607,27 +817,29 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null)
 
       React.useEffect(() => {
-        if (!open) return undefined
+        if (!panel) return undefined
+        if (panel === 'reuse' && !reuseTrigger.current) { setPanel(''); return }
         const onKey = (event) => {
           if (event.key !== 'Escape') return
           // Escape inside the prompt editor cancels the edit only; the panel
           // stays open so a half-typed wording is not lost by accident.
-          if (editing === true) {
+          if (panel === 'handoff' && editing === true) {
             setEditing(false)
             return
           }
-          setOpen(false)
+          setPanel('')
+          if (panel === 'reuse') reuseTrigger.current?.focus()
         }
         const onDown = (event) => {
-          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setOpen(false)
+          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setPanel('')
         }
         document.addEventListener('keydown', onKey)
-        document.addEventListener('mousedown', onDown)
+        document.addEventListener('pointerdown', onDown)
         return () => {
           document.removeEventListener('keydown', onKey)
-          document.removeEventListener('mousedown', onDown)
+          document.removeEventListener('pointerdown', onDown)
         }
-      }, [editing, open])
+      }, [editing, panel, Boolean(reuse)])
 
       React.useEffect(() => {
         const id = view?.newSessionId
@@ -744,7 +956,7 @@ window.__ModuleLoader__.load({
         inputActions.setDraft(prompt)
         inputActions.submit()
         setSent(true)
-        setOpen(false)
+        setPanel('')
       }, [activePrompt, inputActions, level, model, models, preset, presets, ratio, step, succeeded, t, turn])
 
       const openNewSession = React.useCallback(() => {
@@ -761,11 +973,14 @@ window.__ModuleLoader__.load({
         }
       }, [getSessions, getUiWorkspace, view?.newSessionId])
 
+      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, stats: view?.cacheStats, trigger: reuseTrigger,
+        expanded: panel === 'reuse', toggle: () => setPanel(panel === 'reuse' ? '' : 'reuse') })
       if (view === undefined || view === null) {
         return h(
           'div',
-          { className: 'dsh-handoff-root', 'data-session-id': sessionId },
+          { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
           h('style', { key: 'dsh-handoff-styles' }, styles),
+          reuseEntry,
           h(
             'div',
             { className: 'dsh-handoff-bar dsh-handoff-bar-muted', title: t('noData') },
@@ -779,6 +994,7 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
         h('style', { key: 'dsh-handoff-styles' }, styles),
+        reuseEntry,
         open &&
           h(
             'div',
@@ -803,7 +1019,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'dsh-handoff-icon-button',
                   'aria-label': t('close'),
-                  onClick: () => setOpen(false),
+                  onClick: () => setPanel(''),
                 },
                 '×',
               ),
@@ -945,7 +1161,7 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   className: 'dsh-handoff-button dsh-handoff-button-secondary',
-                  onClick: () => setOpen(false),
+                  onClick: () => setPanel(''),
                 },
                 t('later'),
               ),
@@ -980,7 +1196,7 @@ window.__ModuleLoader__.load({
               ? `${t('openNew')} · ${view.newSessionId}`
               : `${levelLabel(t, level)} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
             style: { color: accent },
-            onClick: canOpen ? openNewSession : () => setOpen((value) => !value),
+            onClick: canOpen ? openNewSession : () => setPanel(open ? '' : 'handoff'),
           },
           !contextOff && (() => {
             const ringRadius = 5
@@ -1318,6 +1534,36 @@ window.__ModuleLoader__.load({
         font-size: 10px;
         line-height: 1.5;
       }
+      .dsh-reuse-entry { display: inline-flex; margin-right: 4px; }
+      .dsh-reuse-trigger { gap: 4px; }
+      .dsh-reuse-trigger code { font: 11px/1.5 ui-monospace, monospace; }
+      .dsh-reuse-trigger code::before { content: '· '; }
+      .dsh-reuse-trigger[aria-expanded=true] { background: var(--dsw-alias-bg-layer-2); }
+      .dsh-reuse-pop {
+        box-sizing: border-box; font-size: 12px; line-height: 1.5;
+        white-space: normal; overflow-wrap: anywhere; text-align: left;
+      }
+      .dsh-reuse-pop .dsh-handoff-pop-head { align-items: center; margin-bottom: 5px; font-size: 13px; }
+      .dsh-reuse-pop .dsh-handoff-link { max-width: 100%; font-size: 12px; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
+      .dsh-reuse-pop :focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+      .dsh-reuse-pop [role=alert] { display: block; color: var(--dsw-alias-state-error-primary); }
+      .dsh-reuse-id {
+        padding: 5px 9px 8px; margin: 8px 0; border-radius: 8px;
+        background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary);
+      }
+      .dsh-reuse-id code { font: 12px/1.5 ui-monospace, monospace; color: var(--dsw-alias-label-primary); user-select: all; }
+      .dsh-reuse-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 4px 0; }
+      .dsh-reuse-row > :first-child { color: var(--dsw-alias-label-secondary); flex-shrink: 0; }
+      .dsh-reuse-row > :last-child { min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+      .dsh-reuse-stats { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--dsw-alias-border-l1); }
+      .dsh-reuse-stats > span { margin-left: 8px; color: var(--dsw-alias-label-secondary); }
+      .dsh-reuse-stats .dsh-handoff-note { font-size: 11px; }
+      @media (pointer: coarse) { .dsh-reuse-trigger { min-height: 28px; } }
+      @media (max-width: 560px) {
+        .dsh-reuse-trigger { flex-direction: column; justify-content: center; gap: 0; }
+        .dsh-reuse-trigger svg, .dsh-reuse-trigger code::before { display: none; }
+        .dsh-reuse-trigger code { line-height: 13px; }
+      }
     `
 
     return {
@@ -1326,6 +1572,8 @@ window.__ModuleLoader__.load({
       // strip from mounting.
       inject: ['slots'],
       apply(ctx) {
+        const reuseFeed = createReuseFeed()
+        ctx.effect(() => reuseFeed.dispose, 'session-handoff cache ID feed')
         const locale = serviceOf(ctx, 'locale')
         const translate = locale?.bind?.('session-handoff')
         const t = (key) => {
@@ -1376,6 +1624,8 @@ window.__ModuleLoader__.load({
                 h(HandoffStrip, {
                   ...props,
                   t,
+                  reuseFeed,
+                  form: serviceOf(ctx, 'configForms')?.get?.('session-handoff'),
                   getUiWorkspace: () => serviceOf(ctx, 'uiWorkspace'),
                   getSessions: () => serviceOf(ctx, 'sessions'),
                 }),

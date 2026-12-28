@@ -348,6 +348,17 @@ assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.cacheReadTokens, 800)
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
+{
+  const usage = (sample, counts) => projection.apply(sample, { type: 'assistant/message', data: { usage: counts } })
+  const stats = sample => projection.wire.view(sample).cacheStats
+  const absent = usage(projection.init(session.header, 0), { inputTokens: 500 })
+  assert.equal(stats(absent), null)
+  assert.deepEqual(stats(usage(absent, { inputTokens: 500, cacheReadTokens: 0 })), { readTokens: 0, hitRate: 0 })
+  const mixed = usage(usage(folded, { inputTokens: 900 }), { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 50 })
+  assert.deepEqual(stats(mixed), { readTokens: 850, hitRate: 850 / 2000 })
+  assert.equal(mixed.inputTokens, 2900, 'pressure still counts all requests')
+  assert.equal(projection.wire.view(folded).reuseEnabled, false)
+}
 
 // A successful tool result flips the handoff flag; a failed one does not.
 folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'call-1' } })

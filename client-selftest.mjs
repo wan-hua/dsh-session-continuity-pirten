@@ -47,6 +47,7 @@ const React = {
     return [forced === undefined ? initial : forced, () => {}]
   },
   useEffect() {},
+  useSyncExternalStore(_, read) { return read() },
   useRef(value) {
     return { current: value }
   },
@@ -65,7 +66,8 @@ globalThis.window = {
 }
 
 // Evaluate the module wrapper exactly as the page loader would.
-new Function('window', source)(globalThis.window)
+const copiedIds = []
+new Function('window', 'navigator', source)(globalThis.window, { clipboard: { writeText: id => copiedIds.push(id) } })
 
 if (loaded === undefined) throw new Error('client module did not call __ModuleLoader__.load')
 if (loaded.id !== 'dsh-handoff-session') throw new Error(`unexpected module id: ${loaded.id}`)
@@ -223,9 +225,9 @@ if (collapsedBar.props.style.color.includes('label-secondary')) {
   throw new Error('label must not fall back to the neutral secondary colour')
 }
 
-// Expanded popover (force every useState call: open=true, sent=false, preset=ptc).
+// Expanded popover (panel=handoff, sent=false, preset=ptc).
 let draft
-stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
+stateQueue.push('handoff', false, 'ptc', 'deepseek/deepseek-chat')
 const expanded = render({ inputActions: { setDraft: (value) => { draft = value }, submit() {} } })
 const expandedText = JSON.stringify(expanded)
 assert.match(expandedText, /续接指令入队/)
@@ -258,7 +260,7 @@ if (!draft.includes('把 model 设为 "deepseek/deepseek-chat"')) {
 
 // Disabled rows keep their counts, without a threshold comparison or a progress bar.
 const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
-stateQueue.push(true)
+stateQueue.push('handoff')
 const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context') }) })
 assert.equal(findRing(mixed), undefined)
 const mixedText = JSON.stringify(mixed)
@@ -275,12 +277,12 @@ for (const [turn, level, message] of [
   [10, 'watch', /有指标达到留意阈值/],
   [30, 'urgent', /完成当前动作后尽快交接/],
 ]) {
-  stateQueue.push(true)
+  stateQueue.push('handoff')
   const metrics = off('steps', 'context').map(row => row.id === 'turns' ? { ...row, value: turn, level } : row)
   const panel = render({ useProjection: () => ({ ...view, turn, level, ratio: 0.01, metrics }) })
   assert.match(JSON.stringify(panel), message)
 }
-stateQueue.push(true)
+stateQueue.push('handoff')
 let submitted = false
 const manual = render({
   useProjection: () => ({ ...view, level: 'low', metrics: off('turns', 'steps', 'context') }),
@@ -298,7 +300,7 @@ assert.equal(submitted, true)
 const PROMPT_KEY = 'dsh-handoff-session.handoffPrompt'
 store.set(PROMPT_KEY, '自定义：等级 {level}，上下文 {pct}，第 {turn} 轮第 {step} 步')
 let customDraft
-stateQueue.push(true, false, '', '')
+stateQueue.push('handoff', false, '', '')
 const customExpanded = render({ inputActions: { setDraft: (value) => { customDraft = value }, submit() {} } })
 findPrimary(customExpanded).props.onClick()
 if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 建议交接，上下文 62%，第 21 轮第 520 步')) {
@@ -308,7 +310,7 @@ store.delete(PROMPT_KEY)
 
 // Without a saved edit the Host config wording is used, still with placeholders.
 let configDraft
-stateQueue.push(true, false, '', '')
+stateQueue.push('handoff', false, '', '')
 const configExpanded = render({
   useProjection: () => ({ ...view, handoffPrompt: 'CFG {pct} / {turn}' }),
   inputActions: { setDraft: (value) => { configDraft = value }, submit() {} },
@@ -319,7 +321,7 @@ if (typeof configDraft !== 'string' || !configDraft.startsWith('CFG 62% / 21')) 
 }
 
 // The editor renders a textarea, and Save writes the wording to this device.
-stateQueue.push(true, false, '', '', true, '保存我 {level}')
+stateQueue.push('handoff', false, '', '', true, '保存我 {level}')
 const editingRender = render({})
 const editingText = JSON.stringify(editingRender)
 if (!editingText.includes('dsh-handoff-prompt-input')) throw new Error('prompt editor missing textarea')
@@ -348,6 +350,104 @@ if (!JSON.stringify(succeeded).includes('dsh-handoff-root')) throw new Error('su
 // No projection yet.
 const waiting = render({ useProjection: () => undefined })
 if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error('waiting render failed')
+
+// The cache ID is the dispatch result, not the local session, source session or handoff target.
+{
+  const cacheId = '87654321-1111-4444-8888-999999999999'
+  const borrowed = { status: 'reused', cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
+    model: 'test-model', api: 'openai-responses', at: Date.now() }
+  const entries = { byId: { source: {}, target: {} }, projectionsBySession: { source: { values: { title: '原会话' } } } }
+  const opened = []
+  ctx.uiWorkspace = { openSession: id => opened.push(id) }
+  let stream
+  window.EventSource = class {
+    constructor(url) { this.url = url; stream = this }
+    close() { this.closed = true }
+  }
+  const subscriptions = []
+  React.useSyncExternalStore = (subscribe, read) => {
+    subscriptions.push(subscribe(() => {}))
+    return read()
+  }
+  render({})
+  assert.equal(stream, undefined, 'disabled: no subscription')
+  const projected = { useProjection: () => ({ ...view, reuseEnabled: true }) }
+  const EventSource = window.EventSource
+  delete window.EventSource
+  assert.ok(findByText(render(projected), '暂无记录'), 'no form or event stream')
+  ctx.configForms = { get: () => ({}) }
+  window.EventSource = class { constructor() { throw new Error('unavailable') } }
+  assert.ok(findByText(render(projected), '暂无记录'), 'an unsupported stream cannot break the strip')
+  for (const off of subscriptions.splice(0)) off()
+  window.EventSource = EventSource
+  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true } }), subscribe: () => () => {} }) }
+  assert.ok(findByText(render({ useProjection: () => ({ ...view, step: 0 }) }), '等待请求'))
+  assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test')
+  const first = stream
+  render({ sessionId: 'other' })
+  assert.ok(first.closed)
+  assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test&session=other')
+  React.useSyncExternalStore = (_, read) => read()
+  first.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
+  assert.ok(findByText(render({}), '暂无记录'), 'ignore stale subscription')
+  function cacheView(reuse, cacheStats = null, allowed = true, panel = 'reuse') {
+    stream.onmessage({ data: JSON.stringify([['session-test', reuse]]) })
+    stateQueue.push(panel)
+    return render({
+      useProjection: () => ({ ...view, cacheStats, cacheHit: 1, handoffSucceeded: true, newSessionId: 'next' }),
+      useSessions: select => select(entries),
+      useSessionAccess: (_, action) => allowed && action === 'session/follow',
+    })
+  }
+  assert.doesNotMatch(collapsedText, /"aria-haspopup":"dialog"/)
+  const closed = cacheView(borrowed, null, true, '')
+  assert.ok(findByText(closed, '已复用'))
+  assert.ok(findByText(closed, '87654321'))
+  assert.ok(findByText(closed, '打开新会话'))
+  assert.ok(!JSON.stringify(closed).includes(cacheId))
+  const details = cacheView(borrowed, { readTokens: 864, hitRate: 0.864 })
+  for (const text of ['上游缓存 ID', cacheId, '本地会话 ID', 'session-test', '12 / 20', 'OpenAI Responses',
+    'test-model', '复用时间', '86.4%', '864 tokens']) assert.ok(findByText(details, text), text)
+  assert.equal(findPrimary(details), undefined)
+  await findByText(details, '复制').props.onClick()
+  assert.deepEqual(copiedIds, [cacheId])
+  findByText(details, '原会话 ↗').props.onClick()
+  const lent = cacheView({ status: 'lent', cacheId, targetId: 'target' })
+  assert.ok(findByText(lent, '原缓存 ID'))
+  assert.ok(findByText(lent, '暂无数据'))
+  assert.equal(findByText(lent, '100.0%'), undefined)
+  findByText(lent, 'target ↗').props.onClick()
+  assert.deepEqual(opened, ['source', 'target'])
+  const denied = cacheView(borrowed, null, false)
+  assert.ok(findByText(denied, '会话不可用'))
+  assert.doesNotMatch(JSON.stringify(denied), /原会话/)
+  for (const [status, reason, label, explanation] of [
+    ['own', 'noMatch', '未复用', '没有符合条件'], ['own', 'notFirst', '未复用', '第一步'],
+    ['own', 'route', '未复用', '请求环境'], ['fresh', undefined, '新分配', '原 ID 已借出'],
+    ['unsupported', 'api', '不支持复用', '模型接口'], ['unsupported', 'session', '不支持复用', '预置历史'],
+    ['unsupported', 'host', '不支持复用', '宿主'], ['waiting', undefined, '等待请求', '首次模型请求'],
+    ['unknown', undefined, '暂无记录', '无法判断'],
+  ]) {
+    const tree = cacheView({ status, reason, cacheId: status === 'fresh' ? cacheId : undefined })
+    assert.ok(findByText(tree, label))
+    assert.ok(JSON.stringify(tree).includes(explanation))
+  }
+  const zero = cacheView({ status: 'own', reason: 'noMatch', at: Date.now() }, { hitRate: 0, readTokens: 0 })
+  assert.ok(findByText(zero, '请求时间'))
+  assert.ok(findByText(zero, '0.0%'))
+  await findByText(zero, '复制').props.onClick()
+  assert.deepEqual(copiedIds, [cacheId, 'session-test'])
+  assert.ok(findByText(render({ sessionId: 'other' }), '暂无记录'))
+  stream.onerror()
+  assert.ok(findByText(render({}), '暂无记录'))
+  for (const off of subscriptions) off()
+  assert.ok(stream.closed)
+  stream.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
+  assert.ok(findByText(render({}), '暂无记录'), 'a closed feed cannot restore a cleared ID')
+  delete window.EventSource
+  delete ctx.configForms
+  delete ctx.uiWorkspace
+}
 
 // The bundle form edits only changed fields and keeps the original revision.
 {
@@ -464,7 +564,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   snapshot = { ...snapshot, revision: 10, value: { ...snapshot.value, stepsEnabled: false } }
   const reuse = editSettings().controls.sessionIdReuseEnabled
   const threshold = () => editSettings().controls.sessionIdReuseThreshold
-  assert.match(JSON.stringify(editSettings().tree), /pi-ai.*DeepSeek 官方直连不复用/)
+  assert.match(JSON.stringify(editSettings().tree), /OpenAI Chat Completions、Responses、Codex、Azure OpenAI Responses 及兼容接口，不支持 DeepSeek 官方直连/)
   assert.equal(reuse.role, 'switch')
   assert.equal(reuse.checked, false)
   assert.equal(threshold().value, 20)
