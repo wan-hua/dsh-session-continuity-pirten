@@ -37,6 +37,7 @@ const DEFAULTS = Object.freeze({
   turnsEnabled: true,
   stepsEnabled: true,
   contextEnabled: true,
+  outputTokensEnabled: true,
   turnsThreshold: 30,
   stepsThreshold: 900,
   contextThreshold: 0.85,
@@ -45,6 +46,7 @@ const DEFAULTS = Object.freeze({
   // thresholds. A cold prompt cache (last request's cache hit below 1) tightens
   // the effective context ratio, because re-reading a cold prefix is expensive.
   contextTokensThreshold: 160000,
+  outputTokensThreshold: 60000,
   coldCacheBoost: 0.5,
   sessionFillEnabled: false,
   sessionFillThreshold: 20,
@@ -91,10 +93,12 @@ async function loadConfigSchema() {
     turnsEnabled: Schema.boolean(),
     stepsEnabled: Schema.boolean(),
     contextEnabled: Schema.boolean(),
+    outputTokensEnabled: Schema.boolean(),
     turnsThreshold: Schema.natural().min(1),
     stepsThreshold: Schema.natural().min(1),
     contextThreshold: ratio.min(0.000001),
     contextTokensThreshold: Schema.natural().min(1),
+    outputTokensThreshold: Schema.natural().min(1),
     turnsUrgent: Schema.natural().hidden(),
     stepsUrgent: Schema.natural().hidden(),
     contextUrgent: ratio.hidden(),
@@ -121,8 +125,8 @@ async function loadConfigSchema() {
   }
   // A schema default would hide an old profile’s *Urgent value. Resolve these four at read time.
   for (const [key, field] of Object.entries(fields)) {
-    const threshold = key.endsWith('Threshold') && key !== 'sessionFillThreshold'
-    fields[key] = (threshold ? field : field.default(DEFAULTS[key])).volatile()
+    const hasLegacy = ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold'].includes(key)
+    fields[key] = (hasLegacy ? field : field.default(DEFAULTS[key])).volatile()
   }
   return Schema.object(fields)
 }
@@ -233,7 +237,7 @@ function normalizeConfig(raw) {
     input[key] = typeof value?.get === 'function' ? value.get() : value
   }
   const threshold = (key, oldKey, integer = true) => {
-    const value = raw?.[oldKey]
+    const value = oldKey && raw?.[oldKey]
     const legacy = typeof value?.get === 'function' ? value.get() : value
     const number = finite(input[key] ?? legacy, DEFAULTS[key])
     return integer ? Math.max(1, Math.floor(number)) : clamp(number, 0, 1)
@@ -256,6 +260,8 @@ function normalizeConfig(raw) {
     contextEnabled: input.contextEnabled !== false,
     contextThreshold,
     contextTokensThreshold,
+    outputTokensEnabled: input.outputTokensEnabled !== false,
+    outputTokensThreshold: threshold('outputTokensThreshold'),
     coldCacheBoost,
     sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
     sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
@@ -294,11 +300,13 @@ function assess(state, config) {
   const cacheHit = tokenCount > 0 ? clamp(Number(state.lastCacheHit ?? 1), 0, 1) : 1
   const coldBoost = 1 + config.coldCacheBoost * (1 - cacheHit)
   const effectiveRatio = config.contextEnabled ? ratio * coldBoost : ratio
+  const outputTokens = state.outputTokens ?? 0
   const metrics = [
     { id: 'turns', enabled: config.turnsEnabled, value: state.turn, threshold: config.turnsThreshold, reason: `turn ${state.turn} reached ${config.turnsThreshold}` },
     { id: 'steps', enabled: config.stepsEnabled, value: state.step, threshold: config.stepsThreshold, reason: `step ${state.step} reached ${config.stepsThreshold}` },
     { id: 'context', enabled: config.contextEnabled, value: effectiveRatio, threshold: config.contextThreshold, reason: `context ${Math.round(effectiveRatio * 100)}% reached ${Math.round(config.contextThreshold * 100)}%` },
     { id: 'contextTokens', enabled: config.contextEnabled, value: tokenCount, threshold: config.contextTokensThreshold, reason: `context ${formatTokens(tokenCount)} tokens reached ${formatTokens(config.contextTokensThreshold)}` },
+    { id: 'outputTokens', enabled: config.outputTokensEnabled, value: outputTokens, threshold: config.outputTokensThreshold, reason: `output ${formatTokens(outputTokens)} tokens reached ${formatTokens(config.outputTokensThreshold)}` },
   ]
   const triggered = metrics.filter(metric => metric.enabled && metric.value >= metric.threshold)
   return { level: triggered.length ? 'required' : 'normal', reason: triggered.map(metric => metric.reason).join('; '), ratio, effectiveRatio, cacheHit, tokenCount, metrics }
@@ -1259,6 +1267,7 @@ async function performHandoff(options) {
     lastCacheHit: 1,
     totalTokens: 0,
     inputTokens: 0,
+    outputTokens: 0,
     handoffPending: [],
     handoffSucceeded: false,
     newSessionId: null,
@@ -1595,7 +1604,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 10,
+    stateVersion: 12,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1608,6 +1617,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           contextWindow: state.contextWindow,
           lastInputTokens: state.lastInputTokens,
           totalTokens: state.totalTokens,
+          outputTokens: state.outputTokens,
           ratio: assessment.ratio,
           effectiveRatio: assessment.effectiveRatio,
           cacheHit: assessment.cacheHit,
@@ -1623,6 +1633,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           stepsThreshold: config.stepsThreshold,
           contextThreshold: config.contextThreshold,
           contextTokensThreshold: config.contextTokensThreshold,
+          outputTokensThreshold: config.outputTokensThreshold,
           coldCacheBoost: config.coldCacheBoost,
           metrics: assessment.metrics.map(({ id, enabled, value, threshold }) => ({ id, enabled, value, threshold })),
           autoHandoff: config.autoHandoff,
@@ -1646,7 +1657,8 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       lastCacheHit: 1,
       totalTokens: 0,
       inputTokens: 0,
-      // Pressure includes inherited history; the minimum applies only to this session's work.
+      outputTokens: 0,
+      // Forks inherit step pressure, but not the parent's output or fill progress.
       fillScope: fillScope(header),
       fillStep: 0,
       fillReady: false,
@@ -1689,7 +1701,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const cacheRead = Number(usage.cacheReadTokens) || 0
           const cacheWrite = Number(usage.cacheWriteTokens) || 0
           const prompt = uncached + cacheRead + cacheWrite
-          const output = Number(usage.outputTokens) || 0
+          const output = Math.max(0, finite(usage.outputTokens, 0))
           const total = Number(usage.totalTokens) || prompt + output
           return {
             ...state,
@@ -1699,6 +1711,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             lastCacheHit: prompt > 0 ? cacheRead / prompt : 1,
             totalTokens: state.totalTokens + total,
             inputTokens: state.inputTokens + prompt,
+            outputTokens: state.outputTokens + (event.seq < state.inheritedEventCount ? 0 : output),
           }
         }
         case 'user/message': {

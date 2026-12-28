@@ -52,12 +52,14 @@ window.__ModuleLoader__.load({
         turnsEnabled: '轮数阈值',
         stepsEnabled: '步数阈值',
         contextEnabled: '上下文阈值',
+        outputTokensEnabled: '输出 Token 阈值',
         thresholdHint: '达到任一启用阈值就停止普通工作，最多用一次模型请求收尾。模型未交接时插件会接手。上下文占比填写大于 0、不超过 1 的数。',
         manual: '仅手动交接',
         manualDesc: '自动阈值交接已关闭。仍可在此交接或使用 /handoff。',
         metric: '指标',
         ratioLabel: '上下文占比',
-        tokensLabel: '上下文 Token 数',
+        contextTokens: '上下文 Token 数',
+        outputTokens: '累计输出 Token 数',
         coldCacheBoost: '缓存未命中时的增幅',
         cacheHint: '命中率越低，越早触发交接。设为 0 关闭，最大为 4。',
         fillGroup: '会话填充',
@@ -174,12 +176,14 @@ window.__ModuleLoader__.load({
         turnsEnabled: 'Turn threshold',
         stepsEnabled: 'Step threshold',
         contextEnabled: 'Context thresholds',
+        outputTokensEnabled: 'Output token threshold',
         thresholdHint: 'Any enabled threshold stops ordinary work. The model gets at most one wrap-up request before the plugin takes over. Enter a context ratio above 0 and at most 1.',
         manual: 'Manual handoff only',
         manualDesc: 'Automatic threshold handoff is off. You can still hand off here or use /handoff.',
         metric: 'Metric',
         ratioLabel: 'Context ratio',
-        tokensLabel: 'Context tokens',
+        contextTokens: 'Context tokens',
+        outputTokens: 'Cumulative output tokens',
         coldCacheBoost: 'Cold cache boost',
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
         fillGroup: 'Session fill',
@@ -284,7 +288,8 @@ window.__ModuleLoader__.load({
 
     const metrics = [
       ['turns', 'turns', 'turnsThreshold', 'turnsEnabled'], ['steps', 'steps', 'stepsThreshold', 'stepsEnabled'],
-      ['context', 'ratioLabel', 'contextThreshold', 'contextEnabled'], ['contextTokens', 'tokensLabel', 'contextTokensThreshold', 'contextEnabled'],
+      ['context', 'ratioLabel', 'contextThreshold', 'contextEnabled'], ['contextTokens', 'contextTokens', 'contextTokensThreshold', 'contextEnabled'],
+      ['outputTokens', 'outputTokens', 'outputTokensThreshold', 'outputTokensEnabled'],
     ]
 
     function HandoffSettings({ form, t }) {
@@ -301,8 +306,10 @@ window.__ModuleLoader__.load({
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
       const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true, turnsThreshold: 30, stepsThreshold: 900, contextThreshold: 0.85, contextTokensThreshold: 160000, coldCacheBoost: 0.5,
+        outputTokensEnabled: true, outputTokensThreshold: 60000,
         sessionFillEnabled: false, sessionFillThreshold: 20, sessionFillSubagents: false, contentRedactionEnabled: false, ...base.value }
       for (const [id, , field] of metrics) {
+        if (id === 'outputTokens') continue
         saved[field] = base.value[field] ?? base.value[`${id}Urgent`] ?? saved[field]
       }
       const changes = draft?.changes ?? {}
@@ -380,7 +387,7 @@ window.__ModuleLoader__.load({
             row('template', h('textarea', { name: 'handoffPrompt', rows: 3, maxLength: 4000, value: values.handoffPrompt,
               placeholder: t('promptHint'), onChange: e => change('handoffPrompt', e.target.value) }), 'templateHint', true)),
           section('thresholds',
-            toggle('turnsEnabled'), toggle('stepsEnabled'), toggle('contextEnabled', 'contextHint'),
+            toggle('turnsEnabled'), toggle('stepsEnabled'), toggle('contextEnabled'), toggle('outputTokensEnabled'),
             h('div', { className: 'hs-metrics' },
               h('small', null, t('thresholdHint')),
               h('table', { 'aria-label': t('thresholds') },
@@ -547,7 +554,7 @@ window.__ModuleLoader__.load({
       const info = metricValue(id, metric, view)
       const ratio = Math.max(0, Math.min(1, info.value / (info.threshold || 1)))
       const color = LEVEL_COLOR[view.level] ?? LEVEL_COLOR.normal
-      const label = id === 'turns' ? t('turns') : id === 'steps' ? t('steps') : id === 'contextTokens' ? t('tokensLabel') : t('context')
+      const label = t(id)
       return h(
         'div',
         { className: 'dsh-handoff-metric' },

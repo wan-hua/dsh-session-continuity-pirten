@@ -8,10 +8,12 @@
         turnsEnabled: true
         stepsEnabled: true
         contextEnabled: true
+        outputTokensEnabled: true
         turnsThreshold: 30
         stepsThreshold: 900
         contextThreshold: 0.85
         contextTokensThreshold: 160000
+        outputTokensThreshold: 60000
         # Raise the effective context ratio when the prompt cache is cold.
         coldCacheBoost: 0.5
         # Each extra step makes a real model request. Never opt in from old cache settings.

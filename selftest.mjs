@@ -16,6 +16,8 @@ assert.equal(defaults.turnsThreshold, 30)
 assert.equal(defaults.stepsThreshold, 900)
 assert.equal(defaults.contextThreshold, 0.85)
 assert.equal(defaults.contextTokensThreshold, 160000)
+assert.equal(defaults.outputTokensEnabled, true)
+assert.equal(defaults.outputTokensThreshold, 60000)
 assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionFillEnabled, false)
 assert.equal(defaults.sessionFillThreshold, 20)
@@ -26,6 +28,11 @@ if (Config === undefined) {
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
 } else {
   const fields = Config({})
+  assert.equal(fields.outputTokensEnabled.get(), true)
+  assert.equal(fields.outputTokensThreshold.get(), 60000)
+  for (const outputTokensThreshold of [0, -1, 1.5, '60000']) {
+    assert.throws(() => Config({ outputTokensThreshold }), { name: 'ValidationError' })
+  }
   const thresholds = ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold']
   for (const key of thresholds) assert.equal(fields[key].get(), undefined, `${key} stays unset until runtime normalization`)
   const configured = Config({ ...defaults })
@@ -33,7 +40,7 @@ if (Config === undefined) {
   assert.equal(Config({ turnsUrgent: 22 }).turnsThreshold.get(), undefined, 'legacy urgent does not populate the new explicit field')
   assert.equal(Config({ turnsThreshold: 30, turnsUrgent: 22 }).turnsThreshold.get(), 30, 'explicit new threshold wins even when equal to the built-in default')
   for (const [key, value] of Object.entries({
-    turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
+    turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no', outputTokensEnabled: 'no',
     sessionFillEnabled: 'no', sessionFillThreshold: 0, sessionFillSubagents: 'no',
     contentRedactionEnabled: 'no',
     turnsThreshold: 0, stepsThreshold: 1.5, contextThreshold: 1.1, contextTokensThreshold: 0, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
@@ -92,6 +99,7 @@ const state = {
   lastInputTokens: 31200,
   totalTokens: 55_500_000,
   inputTokens: 56_000_000,
+  outputTokens: 1000,
   handoffPending: [],
   handoffSucceeded: false,
 }
@@ -372,7 +380,33 @@ assert.equal(folded.contextWindow, 128000)
 assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
-assert.equal(projection.stateVersion, 10)
+assert.equal(folded.outputTokens, 200)
+assert.equal(projection.stateVersion, 12)
+{
+  const message = (s, usage) => projection.apply(s, { type: 'assistant/message', data: { usage } })
+  for (const usage of [undefined, { totalTokens: 90000 }, { outputTokens: -1 }, { outputTokens: Infinity }]) {
+    assert.equal(message(folded, usage).outputTokens, 200, 'only reported, valid output counts contribute')
+  }
+  const next = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
+  const below = message(next, { outputTokens: 59799 })
+  assert.equal(below.outputTokens, 59999)
+  assert.equal(projection.wire.view(below).level, 'normal')
+  updateSettings({ contextEnabled: false })
+  const at = message(below, { outputTokens: 1 })
+  const view = projection.wire.view(at)
+  assert.equal(view.outputTokens, 60000)
+  assert.equal(view.outputTokensThreshold, 60000)
+  assert.deepEqual(view.metrics.at(-1), { id: 'outputTokens', enabled: true, value: 60000, threshold: 60000 })
+  assert.equal(view.level, 'required')
+  assert.match(view.reason, /output/i)
+  updateSettings({ outputTokensEnabled: false })
+  const disabled = projection.wire.view(message(at, { outputTokens: 1 }))
+  assert.equal(disabled.outputTokens, 60001)
+  assert.equal(disabled.level, 'normal')
+  updateSettings({ outputTokensEnabled: true, outputTokensThreshold: 60001 })
+  assert.equal(projection.wire.view(at).level, 'normal')
+  updateSettings(defaults)
+}
 const naturalStop = {
   interrupted: false,
   stream: [{ chunk: { type: 'finish', reason: { kind: 'stop' } } }],
@@ -419,6 +453,11 @@ assert.equal(inheritedBoundary.step, 3, 'inherited steps still count toward pres
 assert.equal(inheritedBoundary.fillStep, 1, 'the first step at the inherited-event boundary is owned')
 assert.equal(projection.wire.view(inheritedBoundary).fillStep, 1)
 assert.equal(projection.wire.view(inheritedBoundary).fillScope, 'subagent')
+const forkOutput = [59999, 1].reduce((current, outputTokens, seq) => projection.apply(current, {
+  type: 'assistant/message', seq, data: { usage: { outputTokens } },
+}), projection.init({ ...session.header, origin: 'subagent' }, 1))
+assert.equal(forkOutput.outputTokens, 1, 'a fork counts only its own output, starting at the inherited-event boundary')
+assert.equal(projection.wire.view(forkOutput).level, 'normal')
 assert.ok(!Object.hasOwn(folded, 'cacheReadTokens'))
 assert.ok(!Object.hasOwn(folded, 'reportedPromptTokens'))
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
@@ -548,6 +587,7 @@ assert.equal(readPressure(), pressure, 'cache and token changes within a level m
 for (const [id, high, omitted] of [
   ['turns', { turn: 30 }, /\bturn(?:>=| )\d/],
   ['steps', { step: 900 }, /\bstep(?:>=| )\d/],
+  ['outputTokens', { outputTokens: 60000 }, /output/i],
   ['context', { lastInputTokens: 120000 }, /\bcontext(?:>=| )\d|\b(?:cache|tokens)\b/],
 ]) {
   const key = `${id}Enabled`
@@ -1110,10 +1150,10 @@ delete ctx.sessionController.selectModel
 }
 
 // Disabling all thresholds retains statistics and allows manual /handoff.
-updateSettings({ turnsEnabled: false, stepsEnabled: false, contextEnabled: false })
+updateSettings({ turnsEnabled: false, stepsEnabled: false, contextEnabled: false, outputTokensEnabled: false })
 const allOff = projection.wire.view(state)
 assert.equal(allOff.level, 'normal')
-assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow, state.lastInputTokens])
+assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow, state.lastInputTokens, state.outputTokens])
 assert.ok(allOff.metrics.every(m => m.enabled === false))
 assert.equal(readPressure(), '')
 const archives = []

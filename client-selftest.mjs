@@ -125,6 +125,7 @@ const view = {
     { id: 'steps', enabled: true, value: 520, threshold: 900 },
     { id: 'context', enabled: true, value: 0.62, threshold: 0.85 },
     { id: 'contextTokens', enabled: true, value: 162000, threshold: 160000 },
+    { id: 'outputTokens', enabled: true, value: 27000, threshold: 60000 },
   ],
   handoffPending: false,
   handoffSucceeded: false,
@@ -227,6 +228,9 @@ stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
 const expanded = render({ inputActions: { setDraft: (value) => { draft = value }, submit() {} } })
 const expandedText = JSON.stringify(expanded)
 assert.match(expandedText, /续接指令入队/)
+assert.ok(findByText(expanded, '累计输出 Token 数'))
+assert.ok(findByText(expanded, '27000'))
+assert.ok(findByText(expanded, ' / 60000'))
 if (!expandedText.includes('dsh-handoff-pop')) throw new Error('expanded render missing popover')
 if (!expandedText.includes('dsh-handoff-metric')) throw new Error('expanded render missing metric rows')
 if (!expandedText.includes('dsh-handoff-actions')) throw new Error('expanded render missing actions')
@@ -287,7 +291,7 @@ assert.match(JSON.stringify(unavailableInput), /无法读取当前输入状态/)
 // Disabled rows keep their counts without a threshold progress bar.
 const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
 stateQueue.push(true)
-const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context', 'contextTokens') }) })
+const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context', 'contextTokens', 'outputTokens') }) })
 assert.equal(findRing(mixed).props['data-level'], 'required')
 const mixedText = JSON.stringify(mixed)
 assert.equal(mixedText.match(/"className":"dsh-handoff-track"/g)?.length, 1)
@@ -296,20 +300,21 @@ assert.ok(findByText(mixed, '520'))
 assert.ok(findByText(mixed, '62%'))
 assert.ok(findByText(mixed, ' / 900'))
 assert.ok(findByText(mixed, ' / 85%'))
+assert.ok(findByText(mixed, '27000'))
 // Status is a single projection-level normal/required value.
 for (const [turn, level, message] of [
   [1, 'normal', /尚未达到交接阈值/],
   [30, 'required', /达到阈值/],
 ]) {
   stateQueue.push(true)
-  const metrics = off('steps', 'context', 'contextTokens').map(row => row.id === 'turns' ? { ...row, value: turn } : row)
+  const metrics = off('steps', 'context', 'contextTokens', 'outputTokens').map(row => row.id === 'turns' ? { ...row, value: turn } : row)
   const panel = render({ useProjection: () => ({ ...view, turn, level, ratio: 0.01, metrics }) })
   assert.match(JSON.stringify(panel), message)
 }
 stateQueue.push(true)
 let submitted = false
 const manual = render({
-  useProjection: () => ({ ...view, level: 'normal', metrics: off('turns', 'steps', 'context', 'contextTokens') }),
+  useProjection: () => ({ ...view, level: 'normal', metrics: off(...view.metrics.map(row => row.id)) }),
   inputActions: { setDraft(value) { assert.match(value, /请执行会话交接/) }, submit() { submitted = true } },
 })
 assert.ok(findByText(manual, '仅手动交接'))
@@ -431,7 +436,10 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
   const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
   assert.doesNotMatch(patch, /Watch|Soft|Urgent|concludeTurn|turnsWatch|stepsSoft|contextTokensUrgent/i)
-  assert.deepEqual(fields.filter(key => ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold'].includes(key)), ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold'])
+  const thresholdFields = ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold', 'outputTokensThreshold']
+  assert.deepEqual(fields.filter(key => thresholdFields.includes(key)), thresholdFields)
+  assert.match(patch, /^        outputTokensEnabled: true$/m)
+  assert.match(patch, /^        outputTokensThreshold: 60000$/m)
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   assert.match(patch, /^        sessionFillEnabled: false$/m)
   assert.match(patch, /^        sessionFillThreshold: 20$/m)
@@ -475,6 +483,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     return { controls, tree, submit: () => tree.props.onSubmit({ preventDefault() {} }) }
   }
   assert.deepEqual(Object.keys(editSettings().controls).sort(), fields.sort())
+  assert.equal(editSettings().controls.outputTokensThreshold.value, 60000)
+  assert.equal(editSettings().controls.outputTokensEnabled.checked, true)
   const current = snapshot
   const { turnsThreshold, ...old } = snapshot.value
   snapshot = { ...snapshot, value: { ...old, turnsUrgent: 22 } }
@@ -497,13 +507,13 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(editSettings().controls.autoOpenNewSession.checked, true)
   await editSettings().submit()
   assert.deepEqual(writes[1], [[{ op: 'set', path: ['autoArchiveOldSession'], value: false }], 7])
-  snapshot = { ...snapshot, revision: 8 }
+  snapshot = { ...snapshot, revision: 8, value: { ...snapshot.value, outputTokensEnabled: true, outputTokensThreshold: 45000 } }
   await editSettings().submit()
   assert.equal(writes.length, 2)
 
   state.length = 0
   const toggle = (key, checked) => editSettings().controls[key].onChange({ target: { checked } })
-  for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled']) {
+  for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled', 'outputTokensEnabled']) {
     const control = editSettings().controls[key]
     assert.equal(control.role, 'switch')
     assert.equal(control.checked, true)
@@ -511,8 +521,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     const { controls } = editSettings()
     for (const [name, input] of Object.entries(controls)) {
       if (input.type !== 'number' || name === 'sessionFillThreshold') continue
-      const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.startsWith('turns') ? 'turns' : name.startsWith('steps') ? 'steps' : ''
-      assert.equal(input.disabled, group !== '' && key === group + 'Enabled', name)
+      const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.replace(/Threshold$/, '')
+      assert.equal(input.disabled, key === group + 'Enabled', name)
       assert.equal(input.value, snapshot.value[name])
     }
     toggle(key, true)
@@ -610,6 +620,22 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(threshold().disabled, false)
   await editSettings().submit()
   assert.deepEqual(writes[7], [[{ op: 'set', path: ['contentRedactionEnabled'], value: false }], 13])
+
+  const output = () => editSettings().controls.outputTokensThreshold
+  assert.equal(output().disabled, false, 'independent of context thresholds')
+  assert.equal(output().value, 45000)
+  for (const value of ['', 0, -1, 1.5]) {
+    output().onChange({ target: { value: String(value), valueAsNumber: value } })
+    assert.match(JSON.stringify(editSettings().tree), /请检查阈值数值/)
+    await editSettings().submit()
+    assert.equal(writes.length, 8)
+  }
+  output().onChange({ target: { value: '75000', valueAsNumber: 75000 } })
+  toggle('outputTokensEnabled', false)
+  assert.equal(output().value, 45000)
+  toggle('outputTokensEnabled', true)
+  await editSettings().submit()
+  assert.deepEqual(writes[8], [[{ op: 'set', path: ['outputTokensThreshold'], value: 75000 }], 13])
 }
 
 console.log('client selftest: ok')
