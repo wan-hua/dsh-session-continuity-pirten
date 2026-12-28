@@ -525,7 +525,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
 
 // Only this session's own steps contribute, even when the pressure step count includes inherited history.
 {
-  const fillView = { ...view, fillEnabled: true, fillScope: 'main', fillThreshold: 20, fillStep: 1, fillSubagents: false }
+  const fillView = { ...view, fillEnabled: true, fillScope: 'main', fillThreshold: 20, fillStep: 1 }
   const progress = (overrides = {}) => {
     stateQueue.push(true)
     return render({ useProjection: () => ({ ...fillView, ...overrides }) })
@@ -535,9 +535,10 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.doesNotMatch(JSON.stringify(collapsedFill), /会话填充/)
   assert.doesNotMatch(JSON.stringify(progress({ fillEnabled: false })), /会话填充/)
   assert.doesNotMatch(JSON.stringify(progress({ fillScope: null })), /会话填充/)
-  assert.doesNotMatch(JSON.stringify(progress({ fillScope: 'subagent' })), /会话填充/)
+  const childWithoutLegacyFlag = progress({ fillScope: 'subagent' })
+  assert.ok(findByText(childWithoutLegacyFlag, '会话填充 1 / 20'), 'the main fill switch also enables subagent progress')
   assert.ok(findByText(progress({ fillStep: 0 }), '会话填充 0 / 20'))
-  const child = progress({ fillScope: 'subagent', fillSubagents: true, handoffSucceeded: true, newSessionId: 'next' })
+  const child = progress({ fillScope: 'subagent', handoffSucceeded: true, newSessionId: 'next' })
   const label = findByText(child, '会话填充 1 / 20')
   assert.notEqual(label.props.className, 'dsh-handoff-fill', 'the pressure bar uses absolute positioning')
   assert.equal(label.props.role, 'progressbar')
@@ -551,9 +552,9 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.doesNotMatch(JSON.stringify(child), /填充中/)
 
   // Saved changes should not wait for another session event to update the panel.
-  let saved = { status: 'ready', value: { sessionFillEnabled: true, sessionFillThreshold: 5, sessionFillSubagents: true } }
+  let saved = { status: 'ready', value: { sessionFillEnabled: true, sessionFillThreshold: 5, sessionFillSubagents: false } }
   ctx.configForms = { get: () => ({ getSnapshot: () => saved }) }
-  assert.ok(findByText(progress({ fillEnabled: false, fillScope: 'subagent' }), '会话填充 1 / 5'))
+  assert.ok(findByText(progress({ fillEnabled: false, fillScope: 'subagent' }), '会话填充 1 / 5'), 'legacy false must not disable subagent filling')
   saved = { status: 'ready', value: { sessionFillEnabled: false } }
   assert.doesNotMatch(JSON.stringify(progress()), /会话填充/)
   saved = { status: 'loading' }
@@ -573,7 +574,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   assert.match(patch, /^        sessionFillEnabled: false$/m)
   assert.match(patch, /^        sessionFillThreshold: 20$/m)
-  assert.match(patch, /^        sessionFillSubagents: false$/m)
+  assert.doesNotMatch(patch, /^        sessionFillSubagents:/m)
   assert.match(patch, /^        contentRedactionEnabled: false$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
@@ -679,21 +680,17 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   await editSettings().submit()
   assert.deepEqual(writes[3], [[{ op: 'set', path: ['contextEnabled'], value: true }], 9])
 
-  // Legacy profiles default to no billable fill, independently of the pressure metrics.
+  // Legacy profiles default to no billable fill, and the old subagent flag is ignored.
   snapshot = { ...snapshot, revision: 10, value: { ...snapshot.value, stepsEnabled: false } }
   const fill = editSettings().controls.sessionFillEnabled
   const threshold = () => editSettings().controls.sessionFillThreshold
-  const children = () => editSettings().controls.sessionFillSubagents
-  assert.match(JSON.stringify(editSettings().tree), /会话填充.*跨轮累计.*额外请求模型.*Token.*费用.*随时停止.*每个子代理单独计步、单独产生费用/)
+  assert.equal(editSettings().controls.sessionFillSubagents, undefined)
+  assert.match(JSON.stringify(editSettings().tree), /会话填充.*主会话和本地子代理.*额外请求模型.*Token.*费用.*随时停止/)
   assert.equal(fill.role, 'switch')
   assert.equal(fill.checked, false)
-  assert.equal(children().disabled, true)
-  assert.equal(children().checked, false)
   assert.equal(threshold().value, 20)
   assert.equal(threshold().disabled, true)
   toggle('sessionFillEnabled', true)
-  assert.equal(children().disabled, false)
-  toggle('sessionFillSubagents', true)
   assert.equal(threshold().disabled, false)
   assert.equal(threshold().required, true)
   assert.equal(threshold().min, 1)
@@ -712,24 +709,19 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   threshold().onChange({ target: { value: '8', valueAsNumber: 8 } })
   toggle('sessionFillEnabled', false)
   assert.equal(threshold().value, 20)
-  assert.equal(children().checked, false)
   await editSettings().submit()
   assert.equal(writes.length, 4)
   toggle('sessionFillEnabled', true)
   assert.equal(threshold().value, 8)
-  assert.equal(children()['aria-checked'], true)
   await editSettings().submit()
   assert.deepEqual(writes[4], [[
-    { op: 'set', path: ['sessionFillSubagents'], value: true },
     { op: 'set', path: ['sessionFillThreshold'], value: 8 },
     { op: 'set', path: ['sessionFillEnabled'], value: true },
   ], 10])
-  snapshot = { ...snapshot, revision: 11, value: { ...snapshot.value, sessionFillEnabled: true, sessionFillThreshold: 8, sessionFillSubagents: true } }
+  snapshot = { ...snapshot, revision: 11, value: { ...snapshot.value, sessionFillEnabled: true, sessionFillThreshold: 8, sessionFillSubagents: false } }
   threshold().onChange({ target: { value: '12', valueAsNumber: 12 } })
   toggle('sessionFillEnabled', false)
   assert.equal(threshold().value, 8)
-  assert.equal(children().disabled, true)
-  assert.equal(children().checked, true)
   await editSettings().submit()
   assert.deepEqual(writes[5], [[{ op: 'set', path: ['sessionFillEnabled'], value: false }], 11])
 

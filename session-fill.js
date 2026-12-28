@@ -6,12 +6,6 @@ const SOURCE = 'session-fill'
 const isFill = message => message.source?.kind === SOURCE
 const owns = (run, message) => isFill(message) && message.id === run.id
 
-function withoutFill(decision) {
-  if (decision.kind !== 'enter') return decision
-  const keep = decision.messages.filter(m => !isFill(m))
-  return { ...decision, messages: keep.some(m => m.source?.kind !== 'runtime-context') ? keep : [] }
-}
-
 export function fillScope(header) {
   if (header?.origin === 'subagent') return 'subagent'
   return header && !header.origin && !header.parentSession && !header.isSeeded ? 'main' : null
@@ -31,6 +25,8 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
   // A filtered claim can close the run without advancing the session step.
   const lastQueued = new WeakMap()
   const pendingEnds = new WeakMap()
+  const wakeOnIdle = new WeakMap()
+  const children = new Map()
   let disposed = false
 
   function close(session) {
@@ -50,8 +46,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
         agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
     const { session } = agent
     const state = getState(session)
-    if (!state || state.turn !== turn || state.fillBlocked || state.handoffPending?.length || state.handoffSucceeded || handingOff(session)) return
-    if (state.fillScope !== 'main' && !(state.fillScope === 'subagent' && config.sessionFillSubagents)) return
+    if (!state?.fillScope || state.turn !== turn || state.fillBlocked || state.handoffPending?.length || state.handoffSucceeded || handingOff(session)) return
     const target = Math.min(config.sessionFillThreshold, limit)
     const step = state.fillStep
     if (Number.isSafeInteger(step) && step > 0 && step < target) return { step, target, ready: state.fillReady }
@@ -86,7 +81,11 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
         // Return to turn-stopping each time: a bare tool continuation would still
         // spend a request if its pre-step messages were rewritten to empty.
         exec.concludeTurn()
-        if (run.phase === 'admitted' && !exec.signal.aborted) run.phase = 'done'
+        if (run.phase === 'admitted' && !exec.signal.aborted) {
+          run.phase = 'done'
+          const child = children.get(session.id)
+          if (child?.answer) child.filled = true
+        }
         return `Session fill step ${step} complete.`
       },
     }
@@ -152,7 +151,17 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     }
   }
 
-  function rememberEnd(session, event) {
+  function observeSession(session, event) {
+    if (event.type === 'assistant/message') {
+      const child = children.get(session.id)
+      if (child && !runs.has(session)) {
+        child.filled = false
+        child.answer = isNaturalStop(event.data)
+          ? event.data.message.content.filter(b => b.type === 'text' && b.text)
+          : undefined
+      }
+      return
+    }
     if (event.type === 'turn/start') return pendingEnds.delete(session)
     if (event.type !== 'turn/end') return
     pendingEnds.delete(session)
@@ -160,9 +169,41 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     pendingEnds.set(session, { turn: event.data.turn, run: runs.get(session) })
   }
 
+  // DSH 0.4 selects the last assistant block, even a tool-only fill. Restore
+  // only its empty notice, in place, before the parent claims it or wakes.
+  function restoreClosingText({ agent, message }) {
+    const source = message.source
+    if (source?.kind !== 'subagent-settled' || source.stopReason !== 'completed') return
+    const child = children.get(source.senderSessionId)
+    if (!child?.filled || child.parent !== agent.session.id || message.content[1]?.text !== 'It left no closing message.') return
+    agent.inbox.replace?.(message.id, {
+      ...message,
+      content: [message.content[0], { type: 'text', text: 'Its closing message:' }, ...child.answer, ...message.content.slice(2)],
+    })
+  }
+
+  function withoutFill({ agent, signal, step }, decision) {
+    if (decision.kind === 'enter') {
+      const keep = decision.messages.filter(m => !isFill(m))
+      if (keep.some(m => m.source?.kind !== 'runtime-context')) return { ...decision, messages: keep }
+      decision = { ...decision, messages: [] }
+    }
+    // Both an empty first step and a rejected tool retry exit the driver without
+    // checking the inbox. Input may arrive even after pre-step, before idle.
+    if (step === 1 || decision.kind === 'reject') wakeOnIdle.set(agent.session, signal)
+    return decision
+  }
+
   function continueAfterIdle({ agent, status }) {
     if (status !== 'idle') return
     const { session } = agent
+    const signal = wakeOnIdle.get(session)
+    if (signal) {
+      wakeOnIdle.delete(session)
+      pendingEnds.delete(session)
+      if (!signal.aborted && agent.inbox.hasPending) agent.wake?.()
+      return
+    }
     const end = pendingEnds.get(session)
     if (!end) return
     // Wait for scoped turn/end cleanup; a new turn or disposal invalidates this wake.
@@ -173,13 +214,14 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     })
   }
 
-  async function preStep({ agent, turn, messages, signal }, next) {
+  async function preStep(input, next) {
+    const { agent, turn, messages, signal } = input
     const { session } = agent
     const run = runs.get(session)
     const decision = await next()
     // AgentLoop returns preserved claims after pre-step unwinds, before turn/end.
     if (signal.aborted || decision.kind !== 'enter') return decision
-    if (!run || runs.get(session) !== run) return withoutFill(decision)
+    if (!run || runs.get(session) !== run) return withoutFill(input, decision)
     const budget = remaining(agent, turn, run.target)
     if (run.phase === 'claimed' && run.turn === turn && messages.length === 1 && owns(run, messages[0]) &&
         decision.messages.some(m => owns(run, m)) && budget?.step === run.step && budget.ready === run.ready && run.visible()) {
@@ -187,17 +229,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
       return decision
     }
     close(session)
-    if (messages.length) return withoutFill(decision)
-    // A failed tool forces an automatic retry. Rejecting it stops the driver,
-    // so wake any queued user turn once the current driver has exited.
-    if (agent.inbox.hasPending && typeof agent.wake === 'function') {
-      const off = agent.ctx.on('agent/status', ({ status }) => {
-        if (status !== 'idle') return
-        off()
-        if (!signal.aborted) agent.wake()
-      })
-    }
-    return { kind: 'reject' }
+    return withoutFill(input, messages.length ? decision : { kind: 'reject' })
   }
 
   const off = [
@@ -205,24 +237,39 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
       if (signal.aborted) return close(agent.session)
       advance(agent, turn)
     }),
-    ctx.on('session/event', rememberEnd),
+    ctx.on('subagent/start', ({ id, local, parentSessionId }) => {
+      if (local) children.set(id, { parent: parentSessionId })
+    }),
+    ctx.on('session/event', observeSession),
+    ctx.on('agent/inbox/inserted', restoreClosingText),
     ctx.on('agent/status', continueAfterIdle),
     // A co-claimed user message or a resumed session must not replay maintenance.
-    ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
-      if (runs.has(agent.session) || !messages.some(isFill)) return next()
-      return withoutFill(await next())
+    ctx.on('agent/pre-step', async (input, next) => {
+      if (runs.has(input.agent.session) || !input.messages.some(isFill)) return next()
+      const decision = await next()
+      return decision.kind === 'enter' ? withoutFill(input, decision) : decision
     }),
     ctx.on('agent/disposed', ({ agent }) => {
+      wakeOnIdle.delete(agent.session)
       pendingEnds.delete(agent.session)
       close(agent.session)
     }),
   ]
   function dispose() {
     disposed = true
+    children.clear()
     for (const remove of off) remove()
     // An already captured step still needs its agent-scoped guard until it settles.
     for (const [session, run] of runs) if (run.phase === 'queued') close(session)
   }
   dispose.active = session => runs.has(session)
+  // Settlement follows inbox delivery. A nested child may have no live
+  // direct parent, so also preserve its answer for handoff's tree join.
+  dispose.settle = end => {
+    const child = children.get(end.id)
+    children.delete(end.id)
+    return child?.filled && end.stopReason === 'completed' && end.lastAssistantMessage?.some(b => b.type === 'tool-call' && b.name === TOOL)
+      ? { ...end, lastAssistantMessage: child.answer } : end
+  }
   return dispose
 }

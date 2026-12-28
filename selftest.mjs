@@ -21,13 +21,16 @@ assert.equal(defaults.outputTokensThreshold, 60000)
 assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionFillEnabled, false)
 assert.equal(defaults.sessionFillThreshold, 20)
-assert.equal(defaults.sessionFillSubagents, false)
+assert.ok(!Object.hasOwn(defaults, 'sessionFillSubagents'))
 assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
 } else {
   const fields = Config({})
+  assert.ok(!Object.hasOwn(Config.dict, 'sessionFillSubagents'))
+  assert.equal(Config({ sessionFillEnabled: true, sessionFillSubagents: false }).sessionFillEnabled.get(), true)
+  assert.equal(Config({ sessionFillSubagents: true }).sessionFillEnabled.get(), false)
   assert.equal(Config.dict.disabledSessionIds.meta.hidden, true)
   assert.deepEqual(fields.disabledSessionIds.get(), [])
   assert.deepEqual(Config({ disabledSessionIds: ['session-a', 'session-a'] }).disabledSessionIds.get(), ['session-a', 'session-a'])
@@ -44,7 +47,7 @@ if (Config === undefined) {
   assert.equal(Config({ turnsThreshold: 30, turnsUrgent: 22 }).turnsThreshold.get(), 30, 'explicit new threshold wins even when equal to the built-in default')
   for (const [key, value] of Object.entries({
     turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no', outputTokensEnabled: 'no',
-    sessionFillEnabled: 'no', sessionFillThreshold: 0, sessionFillSubagents: 'no',
+    sessionFillEnabled: 'no', sessionFillThreshold: 0,
     contentRedactionEnabled: 'no',
     turnsThreshold: 0, stepsThreshold: 1.5, contextThreshold: 1.1, contextTokensThreshold: 0, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
@@ -468,7 +471,7 @@ assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCac
   const initial = projection.wire.view(folded)
   assert.equal(initial.fillEnabled, false)
   assert.equal(initial.fillThreshold, 20)
-  assert.equal(initial.fillSubagents, false)
+  assert.ok(!Object.hasOwn(initial, 'fillSubagents'))
   assert.equal(initial.fillScope, 'main')
   assert.equal(initial.fillStep, 3)
   assert.ok(!Object.hasOwn(initial, 'cacheStats'))
@@ -477,12 +480,12 @@ assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCac
   assert.equal(stringThreshold.fillEnabled, false, 'numeric strings do not enable filling')
   assert.equal(stringThreshold.fillThreshold, 20, 'invalid string threshold falls back to the default')
   updateSettings(defaults)
-  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: 4, sessionFillSubagents: true, stepsEnabled: false })
+  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: 4, stepsEnabled: false })
   const nextTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
   const nextStep = projection.apply(nextTurn, { type: 'step/start', data: { turn: 2, step: 1 } })
   const current = projection.wire.view(nextStep)
   assert.equal(current.fillEnabled, true)
-  assert.equal(current.fillSubagents, true)
+  assert.equal(projection.wire.view(inheritedBoundary).fillEnabled, true)
   assert.equal(current.step, 4, 'step count spans turns even with pressure steps disabled')
   assert.equal(current.fillStep, 4)
   assert.equal(current.fillThreshold, 4)

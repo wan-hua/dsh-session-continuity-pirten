@@ -5,7 +5,7 @@ const user = { id: 'user', source: { kind: 'user' } }
 const runtime = { id: 'context', source: { kind: 'runtime-context' } }
 
 function fixture() {
-  const config = { sessionFillEnabled: true, sessionFillThreshold: 3, sessionFillSubagents: false, disabledSessionIds: [] }
+  const config = { sessionFillEnabled: true, sessionFillThreshold: 3, disabledSessionIds: [] }
   const state = { turn: 1, fillScope: 'main', fillReady: true, fillStep: 1 }
   const hooks = new Map()
   const ctx = { on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) } }
@@ -54,6 +54,7 @@ function fixture() {
   const start = () => {
     agent.status = 'running'
     payload.turn = ++state.turn
+    payload.step = 1
     state.fillReady = state.fillBlocked = false
     emit('session/event', agent.session, { type: 'turn/start', data: { turn: state.turn } })
   }
@@ -83,11 +84,12 @@ function fixture() {
     assert.equal(tools.check, undefined)
     assert.equal(scoped.size, 0)
   }
-  return { config, state, agent, tools, inbox, calls, stop, end, idle, start, claim, enter, openFill, execute, dispose, clean, controller }
+  return { config, state, agent, tools, inbox, calls, emit, stop, end, idle, start, claim, enter, openFill, execute, dispose, clean, controller }
 }
 
 for (const change of [
-  f => { f.config.sessionFillEnabled = false }, f => { f.state.fillScope = 'subagent' },
+  f => { f.config.sessionFillEnabled = false }, f => { f.state.fillScope = null },
+  f => { f.config.sessionFillEnabled = false; f.config.sessionFillSubagents = true; f.state.fillScope = 'subagent' },
   f => { f.config.disabledSessionIds = [f.agent.session.id] },
   f => { f.state.handoffPending = ['handoff'] }, f => { f.state.handoffSucceeded = true },
   f => { f.inbox.nextTurn.push(user) }, f => { f.state.fillReady = false },
@@ -105,7 +107,6 @@ for (const change of [
 
 {
   const f = fixture()
-  f.config.sessionFillSubagents = true
   f.state.fillScope = 'subagent'
   f.stop()
   f.stop() // A duplicate notification cannot queue a second prompt.
@@ -127,6 +128,44 @@ for (const change of [
   }
   assert.deepEqual(f.calls.map(([kind]) => kind), ['inject', 'wake', 'inject', 'wake'])
   assert.deepEqual(f.inbox.nextStep, [])
+  f.clean()
+}
+
+{
+  const f = fixture()
+  f.state.fillScope = 'subagent'
+  const id = f.agent.session.id
+  const text = text => ({ type: 'text', text })
+  const answer = [text('first'), text('second')]
+  f.emit('subagent/start', { id, local: true, parentSessionId: 'parent' })
+  f.emit('session/event', f.agent.session, { type: 'assistant/message', data: {
+    stream: [{ chunk: { type: 'finish', reason: { kind: 'stop' } } }],
+    message: { content: [answer[0], { type: 'reasoning', text: 'private' }, answer[1]] },
+  } })
+  const source = { kind: 'subagent-settled', senderSessionId: id, stopReason: 'completed' }
+  const notice = { id: 'notice', source, content: [text('summary'), text('It left no closing message.'), text('diagnostic')] }
+  const edits = []
+  const deliver = (message = notice, parent = 'parent') => f.emit('agent/inbox/inserted', {
+    agent: { session: { id: parent }, inbox: { replace: (...args) => edits.push(args) } }, message,
+  })
+  deliver() // No successful fill yet.
+  f.stop()
+  await f.openFill(1)
+  await f.execute({ step: 1 }, () => {})
+  f.emit('agent/disposed', { agent: f.agent })
+  deliver(notice, 'other')
+  deliver({ ...notice, source: { ...source, stopReason: 'error' } })
+  for (const label of ['Its closing message:', 'It sent you a message just before finishing, so its closing message is omitted.']) {
+    deliver({ ...notice, content: [text('summary'), text(label)] })
+  }
+  assert.deepEqual(edits, [])
+  deliver()
+  const end = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'tool-call', name: 'session_fill_step' }] }
+  assert.deepEqual(f.dispose.settle(end).lastAssistantMessage, answer)
+  assert.equal(f.dispose.settle(end), end, 'a settled activation must not reuse the old reply')
+  deliver()
+  const content = [text('summary'), text('Its closing message:'), ...answer, text('diagnostic')]
+  assert.deepEqual(edits, [[notice.id, { ...notice, content }]])
   f.clean()
 }
 
@@ -275,6 +314,24 @@ for (const first of [true, false]) {
   const batch = f.claim()
   f.clean() // ToolStep is captured before pre-step.
   assert.deepEqual((await f.enter(batch)).messages, [user, runtime])
+}
+
+for (const cancelled of [false, true]) {
+  const f = fixture()
+  f.end()
+  await f.idle()
+  f.start()
+  const batch = f.claim()
+  f.inbox.nextTurn.push(user)
+  f.inbox.hasPending = true
+  f.calls.length = 0
+  assert.deepEqual(await f.enter(batch), { kind: 'enter', messages: [] })
+  if (cancelled) f.controller.abort()
+  f.end(cancelled ? 'aborted' : 'completed')
+  await f.idle()
+  assert.deepEqual(f.calls, cancelled ? [] : [['wake']])
+  assert.deepEqual(f.inbox.nextTurn, [user])
+  f.clean()
 }
 
 for (const canWake of [true, false]) {

@@ -62,12 +62,10 @@ window.__ModuleLoader__.load({
         coldCacheBoost: '缓存未命中时的增幅',
         cacheHint: '命中率越低，越早触发交接。设为 0 关闭，最大为 4。',
         fillGroup: '会话填充',
-        sessionFillEnabled: '收尾时补足步数',
-        fillHint: '本会话跨轮累计步数。正常收尾时若未达标，将自动补步，必要时在同一会话开启下一轮。每补一步都会额外请求模型，增加等待时间、Token 用量和费用。可随时停止。',
+        sessionFillEnabled: '收尾时补齐步数',
+        fillHint: '主会话和本地子代理分别计步，正常收尾时各自补到最低步数，必要时自动开启下一轮。每补一步都会额外请求模型，增加等待时间和 Token 用量，也可能增加费用。可随时停止。',
         sessionFillThreshold: '会话最低步数',
         badFillThreshold: '会话最低步数必须是 1 到 100 之间的整数。',
-        sessionFillSubagents: '同时填充本地子代理',
-        fillSubagentsHint: '每个子代理单独计步、单独产生费用，不计入从父会话继承的步数。',
         fillProgress: '本会话累计步数 / 最低步数',
         handoffInputBlocked: '请先发送或处理当前草稿、引用和附件；交接不会替换未发送的输入。',
         handoffInputUnavailable: '无法读取当前输入状态，交接已暂时禁用以保护草稿。',
@@ -199,11 +197,9 @@ window.__ModuleLoader__.load({
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
         fillGroup: 'Session fill',
         sessionFillEnabled: 'Fill missing steps at the end of a turn',
-        fillHint: 'Steps count across turns in this session. If the model finishes normally below the target, filling continues automatically, starting another turn in the same session if needed. Each extra step makes another model request and adds time, tokens and cost. You can stop at any time.',
+        fillHint: 'The main session and each local subagent count steps separately and fill up to the minimum after a normal finish, starting another turn if needed. Each extra model request adds time and tokens and may cost more. You can stop at any time.',
         sessionFillThreshold: 'Minimum steps per session',
         badFillThreshold: 'Minimum steps must be an integer from 1 to 100.',
-        sessionFillSubagents: 'Include local subagents',
-        fillSubagentsHint: 'Each subagent counts its own steps and incurs separate costs. Steps inherited from the parent do not count.',
         fillProgress: 'Steps in this session / minimum steps',
         handoffInputBlocked: 'Send or handle the current draft, references, and attachments first. Handoff will not replace unsent input.',
         handoffInputUnavailable: 'Current input state is unavailable. Handoff is disabled to protect your draft.',
@@ -330,7 +326,7 @@ window.__ModuleLoader__.load({
       const base = draft?.base ?? current
       const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true, turnsThreshold: 30, stepsThreshold: 900, contextThreshold: 0.85, contextTokensThreshold: 160000, coldCacheBoost: 0.5,
         outputTokensEnabled: true, outputTokensThreshold: 60000,
-        sessionFillEnabled: false, sessionFillThreshold: 20, sessionFillSubagents: false, contentRedactionEnabled: false, ...base.value }
+        sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
       for (const [id, , field] of metrics) {
         if (id === 'outputTokens') continue
         saved[field] = base.value[field] ?? base.value[`${id}Urgent`] ?? saved[field]
@@ -341,10 +337,7 @@ window.__ModuleLoader__.load({
       const inactive = new Set()
       for (const [, , field, toggle] of metrics) if (!values[toggle]) inactive.add(field)
       if (!values.contextEnabled) inactive.add('coldCacheBoost')
-      if (!values.sessionFillEnabled) {
-        inactive.add('sessionFillThreshold')
-        inactive.add('sessionFillSubagents')
-      }
+      if (!values.sessionFillEnabled) inactive.add('sessionFillThreshold')
       const entries = Object.entries(changes)
       const edits = entries.filter(([key]) => !inactive.has(key))
       const busy = status === 'saving'
@@ -421,8 +414,7 @@ window.__ModuleLoader__.load({
             row('coldCacheBoost', number('coldCacheBoost', 0, 4, 'any'), 'cacheHint')),
           section('fillGroup',
             toggle('sessionFillEnabled', 'fillHint'),
-            row('sessionFillThreshold', number('sessionFillThreshold', 1, 100)),
-            toggle('sessionFillSubagents', 'fillSubagentsHint')),
+            row('sessionFillThreshold', number('sessionFillThreshold', 1, 100))),
           section('privacyGroup', toggle('contentRedactionEnabled', 'redactionHint')),
           section('transcriptGroup',
             toggle('transcript'),
@@ -605,8 +597,7 @@ window.__ModuleLoader__.load({
     }
 
     function FillProgress({ saved, view, t }) {
-      if (!(saved?.sessionFillEnabled ?? view.fillEnabled)) return null
-      if (view.fillScope !== 'main' && !(view.fillScope === 'subagent' && (saved?.sessionFillSubagents ?? view.fillSubagents))) return null
+      if (!view.fillScope || !(saved?.sessionFillEnabled ?? view.fillEnabled)) return null
       const target = saved?.sessionFillThreshold ?? view.fillThreshold
       if (!Number.isInteger(target) || target < 1 || target > 100) return null
       const step = view.fillStep

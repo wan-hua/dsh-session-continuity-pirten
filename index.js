@@ -50,7 +50,6 @@ const DEFAULTS = Object.freeze({
   coldCacheBoost: 0.5,
   sessionFillEnabled: false,
   sessionFillThreshold: 20,
-  sessionFillSubagents: false,
   // Client-owned per-session opt-out. An empty list keeps the plugin enabled.
   disabledSessionIds: [],
   contentRedactionEnabled: false,
@@ -108,7 +107,6 @@ async function loadConfigSchema() {
     coldCacheBoost: Schema.number().min(0).max(4),
     sessionFillEnabled: Schema.boolean(),
     sessionFillThreshold: Schema.natural().min(1).max(MAX_FILL_STEPS),
-    sessionFillSubagents: Schema.boolean(),
     disabledSessionIds: Schema.array(Schema.string()).hidden(),
     contentRedactionEnabled: Schema.boolean(),
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
@@ -271,7 +269,6 @@ function normalizeConfig(raw) {
     coldCacheBoost,
     sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
     sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
-    sessionFillSubagents: input.sessionFillSubagents === true,
     disabledSessionIds,
     contentRedactionEnabled: input.contentRedactionEnabled === true,
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
@@ -1635,7 +1632,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           cacheHit: assessment.cacheHit,
           fillEnabled: config.sessionFillEnabled,
           fillThreshold: config.sessionFillThreshold,
-          fillSubagents: config.sessionFillSubagents,
           fillStep: state.fillStep,
           fillScope: state.fillScope,
           tokenCount: assessment.tokenCount,
@@ -2009,7 +2005,8 @@ export async function apply(ctx, rawConfig) {
           if (rootId === parentSessionId || join.running.has(parentSessionId)) join.running.add(id)
         }
       }))
-      install('child handoff settlement', () => ctx.on('subagent/end', end => {
+      install('child handoff settlement', () => ctx.on('subagent/end', info => {
+        const end = fill?.settle(info) ?? info
         childStarts.get(end.id)?.release(end)
         for (const [rootId, join] of joins) {
           if (rootId === end.parentSessionId || join.running.has(end.id)) join.ended.set(end.id, end)
