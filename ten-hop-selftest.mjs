@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apply } from './index.js'
-import { buildContinuity } from './continuity.js'
+import { buildContinuity, handoffRequestId } from './continuity.js'
 
 const root = '为仓库生成离线库存报表。'
 const stable = 'Do not modify the input.'
@@ -167,6 +167,38 @@ try {
   assert.equal(partial.state.root, 'Recover this objective')
   assert.equal(partial.state.timeline, undefined)
   assert.deepEqual(partial.state.team.tasks[1].after, [1])
+
+  const upstreamState = { timeline: { source: 'fixture-1', tasks: [{ n: 1, title: 'Export report', status: 'active' }] } }
+  const continuation = 'Continue the report work.'
+  const requestId = handoffRequestId('fixture-1', 'fixture-2', upstreamState, continuation)
+  const currentEvents = [message(0, requestId, [{ type: 'text', text: continuation }])]
+  const currentTask = { id: 'current-task', title: 'Export report', status: 'paused' }
+  const resume = projections => buildContinuity({
+    session: { id: 'fixture-2' }, events: currentEvents,
+    incoming: { source: 'fixture-1', requestId, path: 'upstream.md', state: upstreamState }, args: {}, projections,
+  })
+  const reportFailed = resume({ getProjections: () => ({ values: { timeline: {
+    error: 'report failed', activeTreeId: 'current-tree', trees: [{ id: 'current-tree', tasks: [currentTask] }],
+  } }, meta: { timeline: { error: false } } }) })
+  assert.deepEqual(reportFailed.state.timeline, { source: 'fixture-2', tasks: [{ n: 1, title: 'Export report', status: 'paused' }] })
+  assert.ok(reportFailed.warnings.includes('timeline-report'))
+  assert.ok(!reportFailed.warnings.includes('projection'))
+  const brokenProjection = resume({ getProjections: () => ({ values: { timeline: {
+    activeTreeId: 'current-tree', trees: [{ id: 'current-tree', tasks: [currentTask] }],
+  } }, meta: { timeline: { error: true } } }) })
+  assert.deepEqual(brokenProjection.state.timeline, upstreamState.timeline)
+  assert.ok(brokenProjection.warnings.includes('projection'))
+  const brokenCut = resume({
+    getProjections: () => ({
+      error: new Error('projection failed'),
+      values: { timeline: {
+        activeTreeId: 'current-tree', trees: [{ id: 'current-tree', tasks: [currentTask] }],
+      } },
+      meta: { timeline: { error: true } },
+    }),
+  })
+  assert.deepEqual(brokenCut.state.timeline, upstreamState.timeline)
+  assert.ok(brokenCut.warnings.includes('projection'))
   console.log(`ten-hop-selftest: ok (offline first-message UTF-16 lengths, not latency: ${lengths.join(', ')})`)
 } finally {
   dispose?.()

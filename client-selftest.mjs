@@ -141,6 +141,7 @@ function render(props) {
   return registration.component({
     sessionId: 'session-test',
     useProjection: () => view,
+    useInput: select => select({ phase: 'plain', draft: '', occurrences: [], attachmentIds: [] }),
     inputActions: { setDraft() {}, submit() {} },
     ...props,
   })
@@ -258,6 +259,36 @@ if (!draft.includes('把 model 设为 "deepseek/deepseek-chat"')) {
   throw new Error(`handoff draft did not carry the chosen model: ${String(draft)}`)
 }
 
+// A manual handoff must not replace unsent input or submit its attachments.
+for (const input of [
+  undefined,
+  { phase: 'plain', draft: '', occurrences: [] },
+  { phase: 'plain', draft: 'unsent draft', occurrences: [], attachmentIds: [] },
+  { phase: 'plain', draft: ' ', occurrences: [], attachmentIds: [] },
+  { phase: 'plain', draft: '', occurrences: [{ occurrenceId: 'ref' }], attachmentIds: [] },
+  { phase: 'plain', draft: '', occurrences: [], attachmentIds: ['attachment'] },
+  { phase: 'claimed', draft: '/handoff', occurrences: [], attachmentIds: [] },
+  { phase: 'adjudicating', draft: '/handoff', occurrences: [], attachmentIds: [] },
+  { phase: 'submitting', draft: '/handoff', occurrences: [], attachmentIds: [] },
+  { phase: 'sending', draft: '', occurrences: [], attachmentIds: [] },
+]) {
+  let writes = 0
+  stateQueue.push('handoff')
+  const guarded = render({
+    useInput: select => select(input),
+    inputActions: { setDraft() { writes++ }, submit() { writes++ } },
+  })
+  const action = findPrimary(guarded)
+  assert.equal(action.props.disabled, true)
+  assert.match(JSON.stringify(guarded), /先发送或处理当前草稿/)
+  action.props.onClick()
+  assert.equal(writes, 0, 'blocked handoff must leave the editor and attachments untouched')
+}
+stateQueue.push('handoff')
+const unavailableInput = render({ useInput: undefined })
+assert.equal(findPrimary(unavailableInput).props.disabled, true, 'missing input state fails closed')
+assert.match(JSON.stringify(unavailableInput), /无法读取当前输入状态/)
+
 // Disabled rows keep their counts, without a threshold comparison or a progress bar.
 const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
 stateQueue.push('handoff')
@@ -354,7 +385,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
 // The cache ID is the dispatch result, not the local session, source session or handoff target.
 {
   const cacheId = '87654321-1111-4444-8888-999999999999'
-  const borrowed = { status: 'reused', eligibility: 'eligible', cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
+  const borrowed = { status: 'reused', eligibility: 'eligible', eligibilityStep: 19, eligibilityThreshold: 20,
+    cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
     model: 'test-model', api: 'openai-responses', at: Date.now() }
   const entries = { byId: { source: {}, target: {} }, projectionsBySession: { source: { values: { title: '原会话' } } } }
   const opened = []
@@ -380,7 +412,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.ok(findByText(render(projected), '资格未知'), 'an unsupported stream cannot break the strip')
   for (const off of subscriptions.splice(0)) off()
   window.EventSource = EventSource
-  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true, sessionIdReuseThreshold: 17 } }), subscribe: () => () => {} }) }
+  let savedThreshold = 20
+  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true, sessionIdReuseThreshold: savedThreshold } }), subscribe: () => () => {} }) }
   assert.ok(findByText(render({ useProjection: () => ({ ...view, step: 0 }) }), '等待请求'))
   assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test')
   const first = stream
@@ -403,13 +436,13 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   const closed = cacheView(borrowed, null, true, '')
   assert.ok(findByText(closed, '上次已借入'))
   const collapsedReuse = findBar(closed)
-  assert.ok(collapsedReuse.props['aria-label'].includes('本会话步数 520 / 17'))
-  assert.ok(collapsedReuse.props.title.includes('本会话步数 520 / 17'))
+  assert.ok(collapsedReuse.props['aria-label'].includes('本会话步数 19 / 20'))
+  assert.ok(collapsedReuse.props.title.includes('本会话步数 19 / 20'))
   assert.ok(findByText(closed, '87654321'))
   assert.ok(findByText(closed, '打开新会话'))
   assert.ok(!JSON.stringify(closed).includes(cacheId))
   const details = cacheView(borrowed, { readTokens: 864, hitRate: 0.864 })
-  for (const text of ['当前出借资格', '可复用', '本会话步数', '520 / 17', '上次请求结果', '已复用',
+  for (const text of ['当前出借资格', '可复用', '本会话步数', '19 / 20', '上次请求结果', '已复用',
     '上游缓存 ID', cacheId, '本地会话 ID', 'session-test', '12 / 20', 'OpenAI Responses', 'test-model', '复用时间']) {
     assert.ok(findByText(details, text), text)
   }
@@ -431,7 +464,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   for (const [status, reason, label, explanation] of [
     ['own', 'noMatch', '未复用', '没有符合条件'], ['own', 'notFirst', '未复用', '第一步'],
     ['own', 'route', '未复用', '请求环境'], ['fresh', undefined, '新分配', '原 ID 已借出'],
-    ['unsupported', 'api', '不支持复用', '模型接口'], ['unsupported', 'session', '不支持复用', '预置历史'],
+    ['unsupported', 'api', '不支持复用', '模型接口'], ['unsupported', 'session', '不支持复用', '同一子代理树'],
     ['unsupported', 'host', '不支持复用', '宿主'], ['waiting', undefined, '等待请求', '首次模型请求'],
     ['unknown', undefined, '资格未知', '无法判断'],
   ]) {
@@ -443,20 +476,38 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     ['eligible', '可复用', '低于阈值'], ['busy', '运行中', '仍在运行'], ['limit', '已达阈值', '达到或超过'],
     ['route', '环境不符', '环境与新会话不匹配'], ['unknown', '资格未知', '不会假定'],
   ]) {
-    const tree = cacheView({ status: 'own', eligibility, reason: 'unknown' })
+    const tree = cacheView({ status: 'own', eligibility, eligibilityStep: eligibility === 'limit' ? 20 : 19, eligibilityThreshold: 20, reason: 'unknown' })
     assert.ok(findByText(tree, label), label)
     assert.ok(JSON.stringify(tree).includes(explanation), explanation)
   }
-  const zero = cacheView({ status: 'own', eligibility: 'limit', reason: 'noMatch', at: Date.now() })
+  const zero = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 520, eligibilityThreshold: 20,
+    reason: 'notFirst', at: Date.now() })
   assert.ok(findByText(zero, '请求时间'))
-  assert.ok(findByText(zero, '520 / 17'))
+  assert.ok(findByText(zero, '520 / 20'))
   assert.ok(findByText(zero, '本会话步数'))
   assert.ok(findByText(zero, '上次未复用原因'))
-  assert.match(JSON.stringify(zero), /没有符合条件/)
+  assert.match(JSON.stringify(zero), /第一步/)
   await findByText(zero, '复制').props.onClick()
   assert.deepEqual(copiedIds, [cacheId, 'session-test'])
+  savedThreshold = 17
   const fallbackThreshold = cacheView({ status: 'own', eligibility: 'eligible' })
-  assert.ok(findByText(fallbackThreshold, '520 / 17'), 'saved form threshold wins over view and record values')
+  assert.ok(findByText(fallbackThreshold, '更新中'), 'eligibility without its SSE step/threshold pair is not current')
+  assert.ok(findByText(fallbackThreshold, '— / —'), 'do not synthesize an eligibility pair from the form and view')
+  assert.equal(findByText(fallbackThreshold, '可复用'), undefined)
+  const thresholdFirst = cacheView({ status: 'own', eligibility: 'eligible', eligibilityStep: 19, eligibilityThreshold: 20 })
+  assert.ok(findByText(thresholdFirst, '更新中'), 'a new setting invalidates the previous eligibility snapshot')
+  assert.ok(findByText(thresholdFirst, '19 / 20'), 'updating state keeps the last confirmed pair together')
+  assert.equal(findByText(thresholdFirst, '可复用'), undefined)
+  const thresholdSettled = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
+  assert.ok(findByText(thresholdSettled, '已达阈值'))
+  assert.ok(findByText(thresholdSettled, '19 / 17'))
+  savedThreshold = 20
+  const eventFirst = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
+  assert.ok(findByText(eventFirst, '更新中'), 'an early eligibility event is not paired with an old setting')
+  assert.ok(findByText(eventFirst, '19 / 17'))
+  savedThreshold = 17
+  const eventSettled = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
+  assert.ok(findByText(eventSettled, '已达阈值'))
   assert.ok(findByText(render({ sessionId: 'other' }), '资格未知'))
   stream.onerror()
   assert.ok(findByText(render({}), '资格未知'))

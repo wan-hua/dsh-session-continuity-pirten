@@ -170,6 +170,7 @@ const LABELS = {
     subagentStatus: '状态',
     subagentProgress: '最近进度',
     subagentTask: '任务',
+    subagentNotes: '补充指令',
     subagentTools: '最后的工具',
     subagentTurns: '轮次 / 步数',
     subagentRunning: '交接时仍在运行',
@@ -210,6 +211,7 @@ const LABELS = {
     subagentStatus: 'Status',
     subagentProgress: 'Latest progress',
     subagentTask: 'Task',
+    subagentNotes: 'Additional instructions',
     subagentTools: 'Last tools',
     subagentTurns: 'Turns / steps',
     subagentRunning: 'still running at handoff',
@@ -463,6 +465,8 @@ function stripParentBoilerplate(text) {
  */
 function summarizeSubagentEvents(snapshot, maximum, parentId) {
   let task = ''
+  let notes = ''
+  let assigned = false
   let progress = ''
   let lastTurnReason
   let turns = 0
@@ -479,7 +483,8 @@ function summarizeSubagentEvents(snapshot, maximum, parentId) {
     if (Number.isFinite(time)) lastTime = Math.max(lastTime, time)
     if (type === 'turn/start') {
       turns += 1
-      progress = ''
+      // An interrupt can move a parent's steering message into the next turn.
+      if (!assigned) progress = ''
       lastTurnReason = undefined
       continue
     }
@@ -497,8 +502,16 @@ function summarizeSubagentEvents(snapshot, maximum, parentId) {
           content = content.slice(0, -1)
         }
       } else if (data.source?.kind !== 'user') continue
-      // A continuable child can receive an entirely new assignment after completion.
-      task = stripParentBoilerplate(contentText(content, maximum))
+      const text = stripParentBoilerplate(contentText(content, maximum))
+      if (!text) continue
+      // A parent can steer an unfinished assignment without starting a new one.
+      if (data.source.kind === 'agent-message' && assigned) {
+        notes = shorten(notes ? `${notes}\n${text}` : text, maximum)
+        continue
+      }
+      task = text
+      assigned = true
+      notes = ''
       lastTurnReason = undefined
       progress = ''
       continue
@@ -519,9 +532,10 @@ function summarizeSubagentEvents(snapshot, maximum, parentId) {
     }
     if (type === 'turn/end') {
       lastTurnReason = data.reason?.kind
+      if (lastTurnReason === 'completed') assigned = false
     }
   }
-  return { task, progress, tools, turns, steps, lastTime, lastTurnReason }
+  return { task, notes, progress, tools, turns, steps, lastTime, lastTurnReason }
 }
 
 /** Human-readable status for one subagent snapshot line. */
@@ -549,6 +563,7 @@ function subagentMarkdown(report, config) {
     lines.push(`- ${labels.subagentTurns}: ${item.turns} / ${item.steps}`)
     lines.push('')
     lines.push(`${labels.subagentTask}:`, '', quoteBlock(item.task !== '' ? item.task : labels.empty), '')
+    if (item.notes) lines.push(`${labels.subagentNotes}:`, '', quoteBlock(item.notes), '')
     if (item.progress !== '') {
       lines.push(`${labels.subagentProgress}:`, '', quoteBlock(item.progress), '')
     }
@@ -566,6 +581,7 @@ function buildSubagentResumePrompt(item, config) {
   const lines = [
     `${labels.subagentId}: ${item.id} (${subagentStatusText(item, config)})`,
     `${labels.subagentTask}: ${item.task || labels.empty}`,
+    ...(item.notes ? [`${labels.subagentNotes}: ${item.notes}`] : []),
     `${labels.subagentProgress}: ${item.progress || labels.empty}`,
   ]
   if (item.tools.length) lines.push(`${labels.subagentTools}: ${item.tools.join(', ')}`)
@@ -1156,36 +1172,27 @@ function parseModelChoice(raw) {
   return { provider: value.slice(0, slash), model: value.slice(slash + 1) }
 }
 
-/** Validate a requested next-Session model against this profile's LLM catalog. */
-async function resolveModelChoice(ctx, raw) {
-  const choice = parseModelChoice(raw)
-  if (choice === undefined) {
-    throw new Error(`The next-Session model must be written as provider/model (for example deepseek/deepseek-chat); got "${raw}"`)
-  }
+/** Validate the effective route without pinning adapter-provided defaults. */
+async function validateModelChoice(ctx, choice) {
   const llm = serviceOf(ctx, 'llm')
-  if (llm === undefined) {
-    throw new Error('Selecting a next-Session model needs the DSH llm service, which this DSH build does not expose')
+  const { provider, model } = choice
+  if (typeof llm?.listProviders === 'function' && !llm.listProviders()?.some(entry => entry?.id === provider)) {
+    throw new Error(`Unknown model provider "${provider}"`)
   }
-  const providers = typeof llm.listProviders === 'function' ? llm.listProviders() : undefined
-  if (Array.isArray(providers) && providers.length > 0) {
-    const known = providers.map((provider) => provider?.id).filter((id) => typeof id === 'string' && id !== '')
-    if (known.length > 0 && !known.includes(choice.provider)) {
-      throw new Error(`Unknown model provider "${choice.provider}". Available providers: ${known.join(', ')}`)
-    }
+  let available
+  if (typeof llm?.isModelInCatalog === 'function') {
+    available = await llm.isModelInCatalog(provider, model)
+  } else if (typeof llm?.listModels === 'function') {
+    const models = await llm.listModels(provider)
+    available = Array.isArray(models) && models.some(entry => entry?.id === model)
+  } else {
+    throw new Error(`Cannot verify ${provider}/${model}: model catalog unavailable`)
   }
-  if (typeof llm.listModels === 'function') {
-    let models
-    try {
-      models = await llm.listModels(choice.provider)
-    } catch (error) {
-      throw new Error(`Could not list models for provider "${choice.provider}": ${String(error?.message ?? error)}`)
-    }
-    if (Array.isArray(models) && models.length > 0 && !models.some((entry) => entry?.id === choice.model)) {
-      const names = models.map((entry) => entry?.id).filter((id) => typeof id === 'string' && id !== '')
-      throw new Error(`Unknown model "${raw}" for provider "${choice.provider}". Available: ${names.slice(0, 20).join(', ')}${names.length > 20 ? ', …' : ''}`)
-    }
+  if (available !== true) throw new Error(`Unknown model "${provider}/${model}" in the current catalog`)
+  if (choice.reasoningEffort !== undefined && typeof llm.resolveCallConfig !== 'function') {
+    throw new Error(`Cannot verify reasoning effort for ${provider}/${model}`)
   }
-  return choice
+  await llm.resolveCallConfig?.(choice)
 }
 
 function modelSelection(config, adapterDefaults) {
@@ -1221,18 +1228,18 @@ async function applyFreshSessionModel(ctx, sessionController, sessionId, choice)
     throw new Error(`could not resolve fresh Session ${sessionId}: ${String(reason)}`)
   }
   const selector = (found?.agent ?? found)?.model
+  // The catalog may have changed while the handoff snapshot was being saved.
+  await validateModelChoice(ctx, choice)
   if (typeof selector?.select === 'function') {
-    const llm = serviceOf(ctx, 'llm')
-    if (typeof llm?.isModelInCatalog === 'function' && !await llm.isModelInCatalog(choice.provider, choice.model)) {
-      throw new Error(`Model ${choice.provider}/${choice.model} is not available`)
-    }
-    // Validate without pinning the adapter defaults materialized by resolution.
-    await llm?.resolveCallConfig?.(choice)
     await selector.select(choice)
     return
   }
   if (typeof sessionController.selectModel === 'function') {
-    await sessionController.selectModel({ sessionId, ...choice })
+    const result = await sessionController.selectModel({ sessionId, ...choice })
+    const selected = result?.selected
+    if (selected?.provider !== choice.provider || selected.model !== choice.model || selected.reasoningEffort !== choice.reasoningEffort) {
+      throw new Error('sessionController.selectModel did not confirm the requested model and effort')
+    }
     return
   }
   throw new Error('this DSH build exposes neither agent.model.select nor sessionController.selectModel')
@@ -1249,7 +1256,17 @@ async function performHandoff(options) {
   const en = config.language === 'en'
   const sourceSeq = session.seq
   const sourceStatus = agent.status
-  const changed = () => session.seq !== sourceSeq || agent.status !== sourceStatus
+  const changed = async () => {
+    const end = session.seq
+    if (end === sourceSeq) return agent.status !== sourceStatus
+    if (!Number.isSafeInteger(sourceSeq) || !Number.isSafeInteger(end) || end < sourceSeq) return true
+    // Interval reports can also land during Session creation or prompt admission.
+    try {
+      const tail = await session.readEvents(sourceSeq, end)
+      return session.seq !== end || agent.status !== sourceStatus || tail.length !== end - sourceSeq ||
+        tail.some(e => !/^plugin:timeline\/(?:request|report|failure)$/.test(e.type))
+    } catch { return true }
+  }
   const staleWarning = en
     ? 'Source changed after the snapshot. Check later messages and task activity before acting.'
     : '快照后原会话有变动，行动前请核对新增消息和任务活动。'
@@ -1285,10 +1302,16 @@ async function performHandoff(options) {
     throw new Error('session_handoff needs the DSH sessionController service (create/prompt), which this DSH build does not expose. Update dsh-handoff-session; if it is already the latest version, this DSH release is not supported yet.')
   }
 
-  // Validate the requested next-Session model before writing anything. Prefix
-  // form is provider/model; a model id may itself contain slashes.
   const modelInherited = requestedModel === ''
-  const requested = modelInherited ? undefined : await resolveModelChoice(ctx, requestedModel)
+  const requested = parseModelChoice(requestedModel)
+  if (!modelInherited && !requested) {
+    throw new Error(`The next-Session model must be written as provider/model; got "${requestedModel}"`)
+  }
+  const current = inheritedModelSelection(agent)
+  const modelChoice = modelInherited || (requested.provider === current?.provider && requested.model === current.model)
+    ? current
+    : requested
+  if (requested) await validateModelChoice(ctx, modelChoice)
 
   const normalized = {
     goal: typeof args.goal === 'string' ? args.goal.trim() : undefined,
@@ -1351,6 +1374,12 @@ async function performHandoff(options) {
       message,
     }
   }
+  // A completed handoff needs no new model. Check inheritance and selector availability before writes or interrupts.
+  if (modelChoice && typeof sessionController.resolveAgent !== 'function' && typeof sessionController.selectModel !== 'function') {
+    throw new Error('this DSH build cannot select a model for the fresh Session')
+  }
+  if (modelInherited && modelChoice) await validateModelChoice(ctx, modelChoice)
+  const modelLabel = modelChoice ? `${modelChoice.provider}/${modelChoice.model}` : undefined
   const preset = requestedPreset ?? serviceOf(ctx, 'agentPresets')?.presetForSession?.(session) ?? session.header.agentPreset
   await mkdir(directory, { recursive: true })
   const stamp = now.toISOString().replace(/[:.]/g, '-')
@@ -1373,11 +1402,6 @@ async function performHandoff(options) {
 
   const history = buildContinuity({ session, events, incoming, args, projections: serviceOf(ctx, 'sessionProjections') })
   const continuity = continuityText(history, normalized, en)
-  const current = inheritedModelSelection(agent)
-  const modelChoice = modelInherited || (requested.provider === current?.provider && requested.model === current.model)
-    ? current
-    : requested
-  const modelLabel = modelChoice !== undefined ? `${modelChoice.provider}/${modelChoice.model}` : undefined
   const transcript = transcriptPath
     ? `${labels.transcriptHint}:\n\n\`${transcriptPath}\``
     : config.transcript ? `${labels.transcriptFailed} (${stage})` : labels.transcriptDisabled
@@ -1449,24 +1473,18 @@ async function performHandoff(options) {
   timings.createMs = performance.now() - createStart
   const appliedTitle = await applyFreshSessionTitle(ctx, sessionController, created.sessionId, freshTitle)
 
-  let modelApplied = false
   if (modelChoice !== undefined) {
     try {
       await applyFreshSessionModel(ctx, sessionController, created.sessionId, modelChoice)
-      modelApplied = true
     } catch (error) {
-      if (modelInherited && modelChoice.reasoningEffort === undefined) {
-        ctx.logger?.warn?.(`session_handoff: the fresh Session could not inherit ${modelChoice.provider}/${modelChoice.model}: ${String(error?.message ?? error)}`)
-      } else {
-        throw new Error(`The fresh Session ${created.sessionId} was created, but selecting model ${modelLabel} failed: ${String(error?.message ?? error)}. The handoff document is at ${handoffPath}.`)
-      }
+      throw new Error(`The fresh Session ${created.sessionId} was created, but selecting model ${modelLabel} failed: ${String(error?.message ?? error)}. The handoff document is at ${handoffPath}.`)
     }
   }
 
   const continuation = buildContinuationPrompt({
     handoffPath,
     continuity,
-    stale: changed() ? staleWarning : '',
+    stale: await changed() ? staleWarning : '',
     unverified: history.warnings.length > 0,
     title: appliedTitle ?? freshTitle,
     args: normalized,
@@ -1495,7 +1513,7 @@ async function performHandoff(options) {
   }
 
   timings.admissionMs = performance.now() - admissionStart
-  const sourceChanged = changed()
+  const sourceChanged = await changed()
   // A recorded target is reused on retry, so only mark a seeded Session complete.
   const receipt = JSON.stringify({ source: session.id, target: created.sessionId, requestId, sourceSeq,
     sourceChanged, transcript: !!transcriptPath, timings, state: history.state }).replaceAll('>', '\\u003e').replaceAll('<', '\\u003c')
@@ -1514,7 +1532,7 @@ async function performHandoff(options) {
     `- New Session: ${created.sessionId}`,
     ...(appliedTitle !== undefined ? [`- Session title: ${appliedTitle}`] : []),
     ...(presetDropped ? [`- Preset: ${preset} is not available in this profile, so the new Session uses the default preset`] : []),
-    ...(modelApplied && modelLabel !== undefined ? [`- Model: ${modelInherited ? 'inherited ' : ''}${modelLabel}`] : []),
+    ...(modelLabel ? [`- Model: ${modelInherited ? 'inherited ' : ''}${modelLabel}`] : []),
     ...(attachNote ? [attachNote] : []),
     ...(recordedId !== undefined && previousTarget?.durable === false ? [`- Replaced: ${recordedId} (${previousTarget.reason})`] : []),
     `- Handoff document: ${handoffPath}`,
@@ -1536,7 +1554,7 @@ async function performHandoff(options) {
     handoffPath,
     transcriptPath: transcriptPath ?? null,
     subagents: subagentStats,
-    ...(modelApplied && modelLabel !== undefined ? { model: modelLabel } : {}),
+    ...(modelLabel ? { model: modelLabel } : {}),
     message,
   }
 }
@@ -1641,7 +1659,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 6,
+    stateVersion: 7,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1706,7 +1724,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
         }
       },
     },
-    init: () => ({
+    init: (_header, inheritedEventCount = 0) => ({
       turn: 0,
       step: 0,
       contextWindow: 0,
@@ -1714,18 +1732,31 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       lastCacheHit: 1,
       totalTokens: 0,
       inputTokens: 0,
+      // Subagent forks inherit parent steps; reuse is limited by their own work.
+      reuseStep: 0,
+      inheritedEventCount: Number.isSafeInteger(inheritedEventCount) ? inheritedEventCount : 0,
       handoffPending: [],
       handoffSucceeded: false,
       newSessionId: null,
     }),
     apply: (state, event) => {
       switch (event.type) {
+        case 'session/end-seed':
+          return event.data?.inherited === true
+            ? { ...state, handoffPending: [], handoffSucceeded: false, newSessionId: null }
+            : state
         case 'turn/start':
           return { ...state, turn: Number(event.data?.turn) || state.turn }
         case 'step/start':
           // event.data.step is the step index within one turn; the policy needs
           // the cumulative session step count, so count step/start events.
-          return { ...state, step: state.step + 1 }
+          return {
+            ...state,
+            step: state.step + 1,
+            ...(Number.isSafeInteger(event.seq) && event.seq >= state.inheritedEventCount
+              ? { reuseStep: state.reuseStep + 1 }
+              : {}),
+          }
         case 'request/context':
           return {
             ...state,
@@ -1919,6 +1950,8 @@ export async function apply(ctx, rawConfig) {
         if (Number.isSafeInteger(sourceSeq) && end !== sourceSeq) {
           const tail = await session.readEvents?.(sourceSeq, end)
           if (!tail || session.seq !== end || tail.some(e => /^(?:user\/message|turn\/start|team\/task|goal\/change|timeline\/)/.test(e.type)
+            // Pause/continue are annotations. Report requests, reports and failures are background activity.
+            || /^plugin:timeline\/(?:tree|select|import|import-ready|remove|priority|annotation|delivery|reply)$/.test(e.type)
             || (e.type === 'agent/inbox/spliced' && e.data.inserted?.length))) {
             ctx.logger?.warn?.(`session_handoff: ${session.id} changed while waiting for idle; not archiving`)
             return
@@ -1963,7 +1996,7 @@ export async function apply(ctx, rawConfig) {
           ? 'Hand off this Session into a fresh Session now; optional provider/model and continuation instruction'
           : '立即把当前会话交接给新会话；可带新会话模型 provider/model 和续接指令',
         input: {
-          hint: language === 'en' ? '[provider/model] [instruction]' : '[provider/model] [续接指令]',
+          hint: language === 'en' ? '[provider/model] [--] [instruction]' : '[provider/model] [--] [续接指令]',
         },
         handler: async ({ agent, rawInput, signal }) => {
           try {
@@ -1975,15 +2008,11 @@ export async function apply(ctx, rawConfig) {
               throw new Error('/handoff is only available in a top-level Session, not in a subagent Session')
             }
             const trimmed = String(rawInput ?? '').trim()
-            let model
-            let instruction = ''
-            const first = trimmed.split(/\s+/, 1)[0] ?? ''
-            if (/^[^\s/]+\/\S+$/.test(first)) {
-              model = first
-              instruction = trimmed.slice(first.length).trim()
-            } else {
-              instruction = trimmed
-            }
+            const first = trimmed.split(/\s+/, 1)[0]
+            const choice = parseModelChoice(first)
+            const model = choice && serviceOf(ctx, 'llm')?.listProviders?.()?.some(p => p.id === choice.provider)
+              ? first : undefined
+            const instruction = (model ? trimmed.slice(first.length).trimStart() : trimmed).replace(/^--(?:\s+|$)/, '')
             const state = getPressureState(session)
             const title = currentSessionTitle(ctx, session)
             const en = getConfig().language === 'en'

@@ -13,6 +13,7 @@ export function installSessionIdReuse(ctx, getConfig, getPressureState, onChange
   const closedRecords = new Set()
   let release
   let unavailable
+  let workspaceRefresh
 
   function notify(id) {
     // UI updates cannot affect adapter dispatch.
@@ -38,61 +39,73 @@ export function installSessionIdReuse(ctx, getConfig, getPressureState, onChange
     if (entries === records) notify(oldest)
   }
 
-  function scopeOf(session, request, model) {
-    const cwd = ctx.get('workingDirectory')?.get(session) ?? session.header.cwd
-    if (!cwd) return
-    const workspace = ctx.get('workspaceRegistry')?.resolveBySession(session.id)?.id
-    return JSON.stringify([workspace, cwd, request.provider, request.model, model.api, model.baseUrl])
+  // null is the shared top-level pool; undefined means no eligible local owner.
+  function poolOf(session) {
+    if (session.header.origin === 'subagent') {
+      const agent = ctx.get('agents')?.get(session.id)
+      const root = agent && ctx.get('subagents')?.rootOf(agent)
+      return typeof root?.id === 'string' && root.id ? root.id : undefined
+    }
+    if (session.header.origin || session.header.parentSession || session.header.isSeeded) return
+    return null
   }
 
-  function stillInScope(session, binding) {
-    if (!session) return true
+  const workspaceOf = id => ctx.get('workspaceRegistry')?.resolveBySession(id)?.id ?? null
+
+  function directoryOf(session) {
+    const directory = ctx.get('workingDirectory')
+    const host = directory?.host?.(session)
+    return { cwd: directory?.get(session) ?? session.header.cwd, hostId: host?.id, hostCwd: host?.cwd }
+  }
+
+  function sameDirectory(a, b) {
+    return a.cwd === b.cwd && a.hostId === b.hostId && a.hostCwd === b.hostCwd
+  }
+
+  function sameScope(a, b) {
+    return a.pool === b.pool && a.workspace === b.workspace && sameDirectory(a, b) &&
+      a.provider === b.provider && a.model === b.model && a.api === b.api && a.baseUrl === b.baseUrl
+  }
+
+  function stepOf(session) {
+    const state = getPressureState(session)
+    return session.header.origin === 'subagent' ? state?.reuseStep : state?.step
+  }
+
+  function stillInScope(session, scope) {
     try {
-      const [workspace, cwd] = JSON.parse(binding.scope)
-      return (ctx.get('workingDirectory')?.get(session) ?? session.header.cwd) === cwd &&
-        ctx.get('workspaceRegistry')?.resolveBySession(session.id)?.id === workspace
+      // Membership can change even after the Session has left the live store.
+      return workspaceOf(scope.owner) === scope.workspace &&
+        (!session || (poolOf(session) === scope.pool && sameDirectory(directoryOf(session), scope)))
     } catch { return false }
   }
 
-  function claim(session, scope, request, model) {
-    const { id } = session
-    const step = getPressureState(session)?.step
-    if (!Number.isSafeInteger(step) || step < 1) return
+  function claim(id, scope, step) {
     const threshold = getConfig().sessionIdReuseThreshold
     let donor
     for (const [owner, binding] of bindings) {
       // The original owner must not use its donated ID, even after changing directories.
       if (binding.cacheId === id) return { scope, cacheId: randomUUID(), info: { status: 'fresh' } }
-      if (step !== 1 || binding.scope !== scope || eligibility(binding, binding.status, binding.steps, threshold, ctx.get('sessions').get(owner)) !== 'eligible') continue
-      // A live session can move to another workspace while idle.
-      const source = ctx.get('sessions').get(owner)
-      if (!source || scopeOf(source, request, model) === scope) donor = owner
+      if (step !== 1 || !sameScope(binding.scope, scope) || eligibility(binding, binding.steps, threshold,
+        ctx.get('sessions').get(owner)) !== 'eligible') continue
+      donor = owner
     }
     if (donor === undefined) {
-      return { scope, cacheId: id, info: { status: 'own', reason: step === 1 ? 'noMatch' : 'notFirst', threshold } }
+      return { scope, cacheId: id, info: { status: 'own' } }
     }
     const { cacheId, steps } = bindings.get(donor)
     bindings.delete(donor)
     const at = Date.now()
-    record(donor, { status: 'lent', cacheId, targetId: id, model: request.model, api: model.api, at })
+    record(donor, { status: 'lent', cacheId, targetId: id, model: scope.model, api: scope.api, at })
     if (closed.delete(donor)) retain(donor, records, closedRecords)
     return { scope, cacheId, info: { status: 'reused', sourceId: donor, sourceSteps: steps, threshold, at } }
   }
 
-  function eligibility(binding, status, step, threshold, session) {
-    if (!status) return 'unknown'
-    if (status !== 'idle') return 'busy'
-    if (!binding.onRoute || !stillInScope(session, binding)) return 'route'
+  function eligibility(binding, step, threshold, session) {
+    if (binding.status !== 'idle') return 'busy'
+    if (!binding.onRoute || !stillInScope(session, binding.scope)) return 'route'
     if (!Number.isSafeInteger(step) || step < 1 || !Number.isSafeInteger(threshold) || threshold < 1) return 'unknown'
     return step >= threshold ? 'limit' : 'eligible'
-  }
-
-  function updateEligibility(id, binding, status, step) {
-    const current = records.get(id)
-    if (!current || current.status === 'lent' || current.status === 'unsupported' || current.status === 'unknown' || current.status === 'waiting') return
-    const threshold = getConfig().sessionIdReuseThreshold
-    const value = eligibility(binding, status, step, threshold)
-    if (current.eligibility !== value) record(id, { ...current, eligibility: value })
   }
 
   function forCache(request, models, isPiAi) {
@@ -100,47 +113,58 @@ export function installSessionIdReuse(ctx, getConfig, getPressureState, onChange
     const { sessionId: id } = request
     let session
     function unchanged(status, reason, api) {
+      const binding = bindings.get(id)
+      if (binding) binding.onRoute = false
       record(id, { status, reason, model: request.model, ...(api && { api }) })
       return request
     }
     try {
       session = ctx.get('sessions')?.get(id)
-      if (!session) return request
-      const step = getPressureState(session)?.step
+      if (!session) return bindings.has(id) ? unchanged('unknown', 'unknown') : request
       closedRecords.delete(id)
-      if (session.header.origin || session.header.parentSession || session.header.isSeeded) return unchanged('unsupported', 'session')
+      const pool = poolOf(session)
+      if (pool === undefined) return unchanged('unsupported', 'session')
       if (!isPiAi) return unchanged('unsupported', 'api')
       const model = models?.getModel(request.provider, request.model)
       if (!model?.api) return unchanged('unknown', 'unknown')
       if (!CACHE_APIS.has(model.api)) return unchanged('unsupported', 'api', model.api)
       if (!model.baseUrl) return unchanged('unknown', 'unknown', model.api)
-      const scope = scopeOf(session, request, model)
-      if (!scope) return unchanged('unknown', 'unknown', model.api)
+      const step = stepOf(session)
+      const directory = directoryOf(session)
+      if (!directory.cwd || !Number.isSafeInteger(step) || step < 1) return unchanged('unknown', 'unknown', model.api)
+      const owner = pool ?? id
+      const scope = { pool, owner, workspace: workspaceOf(owner), ...directory,
+        provider: request.provider, model: request.model, api: model.api, baseUrl: model.baseUrl }
       closed.delete(id)
       let binding = bindings.get(id)
       if (!binding) {
-        binding = claim(session, scope, request, model)
-        if (!binding) return unchanged('unknown', 'unknown', model.api)
+        binding = claim(id, scope, step)
         bindings.set(id, binding)
       }
       binding.steps = 0
       binding.status = 'running'
       // A temporary route change must neither export nor replace a borrowed key.
       if (binding.info.status !== 'reused') binding.scope = scope
-      binding.onRoute = binding.scope === scope
-      const info = binding.onRoute ? binding.info : { status: 'own', reason: 'route' }
+      binding.onRoute = sameScope(binding.scope, scope)
+      const threshold = getConfig().sessionIdReuseThreshold
+      let info = binding.info
+      if (!binding.onRoute) info = { status: 'own', reason: 'route' }
+      else if (info.status === 'own') info = { status: 'own', reason: step === 1 ? 'noMatch' : 'notFirst', threshold }
       const cacheId = binding.onRoute ? binding.cacheId : id
       const result = cacheId === id ? request : Object.freeze({ ...request, sessionId: cacheId })
-      record(id, { ...info, cacheId, model: request.model, api: model.api, eligibility: eligibility(binding, binding.status, binding.steps, getConfig().sessionIdReuseThreshold) })
+      record(id, { ...info, cacheId, model: request.model, api: model.api,
+        eligibility: 'busy', eligibilityStep: step, eligibilityThreshold: threshold })
       return result
     } catch {
       // An incompatible optional service must never prevent a model call.
-      if (session || records.has(id)) record(id, { status: 'unknown', reason: 'unknown' })
+      if (session || bindings.has(id) || records.has(id)) return unchanged('unknown', 'unknown')
       return request
     }
   }
 
   function reset() {
+    clearImmediate(workspaceRefresh)
+    workspaceRefresh = undefined
     release?.()
     release = undefined
     unavailable = undefined
@@ -201,23 +225,40 @@ export function installSessionIdReuse(ctx, getConfig, getPressureState, onChange
       closed.delete(session.id)
       binding.status = status
       binding.steps = 0
-      const steps = getPressureState(session)?.step
-      if (status !== 'idle') {
-        updateEligibility(session.id, binding, status, steps)
-        return
+      if (status === 'idle') {
+        const steps = stepOf(session)
+        binding.steps = Number.isSafeInteger(steps) && steps > 0 ? steps : 0
+        if (binding.onRoute) {
+          // Prefer the most recently idle matching session.
+          bindings.delete(session.id)
+          bindings.set(session.id, binding)
+        }
       }
-      binding.steps = Number.isSafeInteger(steps) && steps > 0 ? steps : 0
-      updateEligibility(session.id, binding, status, steps)
-      if (!binding.onRoute) return
-      // Prefer the most recently idle matching session.
-      bindings.delete(session.id)
-      bindings.set(session.id, binding)
+      notify(session.id)
+    }),
+    ctx.on('domain/changed', ({ domain, table }) => {
+      if (!bindings.size || domain !== 'workspace' || table !== 'workspaces') return
+      // WorkspaceEntity publishes its new membership after the table write resolves.
+      workspaceRefresh ??= setImmediate(() => {
+        workspaceRefresh = undefined
+        notify()
+      })
+    }),
+    ctx.on('session/event', ({ id }, event) => {
+      if (event.type !== 'workspace-root/change') return
+      const binding = bindings.get(id)
+      if (!binding) return
+      // Don't export the old directory's key after disposal. Recheck on the next main request.
+      binding.onRoute = false
+      notify(id)
     }),
     ctx.on('session/disposed', ({ id }) => {
       // Disposal evicts a Session from the store, not its history. Keep recent
       // closed bindings for resume, without retaining Session objects or logs.
       retain(id, bindings, closed)
       retain(id, records, closedRecords)
+      // A live child can lose its Agent before disposal switches to the saved tree.
+      if (bindings.get(id)?.scope.pool) notify(id)
     }),
     ctx.on('loader/volatile-update', paths => {
       const keys = new Set(paths.map(([key]) => key))
@@ -235,10 +276,13 @@ export function installSessionIdReuse(ctx, getConfig, getPressureState, onChange
     if (unavailable) return unavailable
     const current = records.get(id)
     const binding = bindings.get(id)
-    if (!current || !binding || current.status === 'lent' || current.status === 'unsupported' || current.status === 'unknown' || current.status === 'waiting') return current
-    const value = eligibility(binding, binding.status, binding.steps, getConfig().sessionIdReuseThreshold, ctx.get('sessions')?.get(id))
-    if (current.eligibility === value) return current
-    const next = Object.freeze({ ...current, eligibility: value })
+    if (!current?.eligibility || !binding) return current
+    const session = ctx.get('sessions')?.get(id)
+    const step = session ? stepOf(session) : binding.steps
+    const threshold = getConfig().sessionIdReuseThreshold
+    const value = eligibility(binding, step, threshold, session)
+    if (current.eligibility === value && current.eligibilityStep === step && current.eligibilityThreshold === threshold) return current
+    const next = Object.freeze({ ...current, eligibility: value, eligibilityStep: step, eligibilityThreshold: threshold })
     records.set(id, next)
     return next
   }

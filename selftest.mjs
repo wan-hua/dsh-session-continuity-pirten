@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -102,6 +102,11 @@ const subagentLogs = {
     { type: 'turn/start', data: { turn: 1 } },
     { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Refactor the parser module.\nYour parent agent id is "session-parent". Before you finish, send your result to that agent with send_message({ agent_id: "session-parent", message: "<self-contained result>" }). The parent shares your workspace but does not automatically receive your transcript.' }] } },
     { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Parser split is done; one edge case still fails.' }] } } },
+    { type: 'user/message', data: { source: { kind: 'agent-message', senderSessionId: session.id }, content: [{ type: 'text', text: 'Keep the legacy format.' }] } },
+    { type: 'user/message', data: { source: { kind: 'agent-message', senderSessionId: session.id }, content: [{ type: 'text', text: 'Check both parsers.' }] } },
+    { type: 'turn/end', data: { reason: { kind: 'interrupted' } } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'user/message', data: { source: { kind: 'agent-message', senderSessionId: session.id }, content: [{ type: 'text', text: 'Include empty input.' }] } },
     { type: 'tool/call', data: { name: 'read' } },
     { type: 'tool/call', data: { name: 'bash' } },
     { type: 'turn/end', data: { reason: { kind: 'interrupted' } } },
@@ -345,6 +350,12 @@ assert.equal(folded.contextWindow, 128000)
 assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
+assert.equal(projection.stateVersion, 7)
+const forkedState = [0, 1, 2, 3].reduce((current, seq) => projection.apply(current, {
+  type: 'step/start', seq, data: { turn: 1, step: seq + 1 },
+}), projection.init({ ...session.header, origin: 'subagent', isSeeded: true }, 3))
+assert.equal(forkedState.step, 4, 'pressure retains inherited steps')
+assert.equal(forkedState.reuseStep, 1, 'reuse counts only fork-owned steps')
 assert.ok(!Object.hasOwn(folded, 'cacheReadTokens'))
 assert.ok(!Object.hasOwn(folded, 'reportedPromptTokens'))
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
@@ -373,6 +384,14 @@ folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_ha
 folded = projection.apply(folded, { type: 'tool/result', data: { message: { toolCallId: 'call-2' }, meta: { newSessionId: 'new-session-1' } } })
 assert.equal(folded.handoffSucceeded, true)
 assert.equal(folded.newSessionId, 'new-session-1')
+{
+  const parent = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'open' } })
+  assert.equal(projection.apply(parent, { type: 'session/end-seed', data: {} }), parent, 'ordinary restore is not a fork')
+  const fork = projection.apply(parent, { type: 'session/end-seed', data: { inherited: true } })
+  assert.deepEqual(fork, { ...parent, handoffPending: [], handoffSucceeded: false, newSessionId: null })
+  assert.equal(projection.wire.view(fork).newSessionId, null)
+  assert.equal(projection.apply(fork, { type: 'tool/result', data: { callId: 'open' } }), fork)
+}
 
 // DSH compares context text across steps and may read it twice before committing.
 const readPressure = () => pressureContext.text({ session })
@@ -561,6 +580,7 @@ assert.match(markdown, /交接时仍在运行/)
 assert.match(markdown, /Run the benchmark suite\./)
 assert.doesNotMatch(markdown, /Inherited parent task|parent-only-tool|Sibling message|Agent lead sent|delivered automatically/)
 for (const text of [markdown, continuationText]) {
+  assert.match(text, /Refactor the parser module\.[\s\S]*Keep the legacy format\.[\s\S]*Check both parsers\.[\s\S]*Include empty input\.[\s\S]*Parser split is done/)
   assert.match(text, /grandchild.*child-running.*nested work that belongs to its parent/)
   assert.match(text, /已请求打断[；;]复查：运行中/)
 }
@@ -902,17 +922,46 @@ await checkModel({ session: recordedSession }, undefined, liveModel)
 const autoSession = { ...session, requestHeader: () => ({ config: liveModel, adapterDefaults: { reasoningEffort: true } }) }
 await checkModel({ session: autoSession }, undefined, route)
 
-// Never queue a default-effort request when a selected effort cannot be applied.
-const beforeRejection = promptedRequest
-const unsupported = { session, model: { current: () => ({ ...route, reasoningEffort: 'unsupported' }) } }
-await assert.rejects(() => checkModel(unsupported, undefined, route), /unsupported effort/)
-assert.equal(promptedRequest, beforeRejection)
+// Catalog and effort failures must precede even the transcript and child interrupts.
+{
+  const before = [createdCount, interrupted.length, promptedRequest, await readdir(dirname(withModel.handoffPath))]
+  const unsupported = { session, model: { current: () => ({ ...route, reasoningEffort: 'unsupported' }) } }
+  await assert.rejects(() => checkModel(unsupported, undefined, route), /unsupported effort/)
+  const { llm } = ctx
+  ctx.llm = { ...llm, resolveCallConfig: undefined }
+  await assert.rejects(() => checkModel(modelAgent, undefined, liveModel), /cannot verify.*effort/i)
+  ctx.llm = { ...llm, isModelInCatalog: async () => false }
+  await assert.rejects(() => checkModel(modelAgent, targetModel, route), /Unknown model/)
+  await assert.rejects(() => checkModel(modelAgent, undefined, route), /Unknown model/)
+  ctx.llm = { ...llm, isModelInCatalog: undefined, listModels: async () => [] }
+  await assert.rejects(() => checkModel(modelAgent, targetModel, route), /Unknown model/)
+  ctx.llm.listModels = undefined
+  await assert.rejects(() => checkModel(modelAgent, targetModel, route), /catalog/i)
+  ctx.llm = llm
+  const controller = ctx.sessionController
+  ctx.sessionController = { ...controller, resolveAgent: undefined, selectModel: undefined }
+  await assert.rejects(() => checkModel(modelAgent, targetModel, liveModel), /cannot select a model/)
+  ctx.sessionController = controller
+  assert.deepEqual([createdCount, interrupted.length, promptedRequest, await readdir(dirname(withModel.handoffPath))], before)
+}
 
 // DSH's controller also persists the profile default. Use it only as a fallback.
 assert.equal(defaultWrites, 0, 'handoff should only select the model on the new Agent')
 const { resolveAgent } = ctx.sessionController
 delete ctx.sessionController.resolveAgent
 await checkModel(modelAgent, targetModel, liveModel)
+{
+  const { llm } = ctx
+  const savedPrompt = promptedRequest
+  let checks = 0
+  ctx.llm = { ...llm, isModelInCatalog: async () => ++checks === 1 }
+  await assert.rejects(() => checkModel(modelAgent, targetModel, liveModel), /selecting model .*Unknown model/)
+  assert.equal(defaultWrites, 1, 'a changed catalog must stop selection before writing profile defaults')
+  ctx.llm = llm
+  ctx.sessionController.selectModel = async () => ({ selected: route })
+  await assert.rejects(() => checkModel(modelAgent, undefined, liveModel), /did not confirm/)
+  assert.equal(promptedRequest, savedPrompt, 'an unconfirmed effort must not silently become Auto')
+}
 ctx.sessionController.resolveAgent = resolveAgent
 delete ctx.sessionController.selectModel
 
@@ -1013,6 +1062,21 @@ const subagentCommand = await command.handler({
 assert.equal(subagentCommand.kind, 'error')
 assert.match(subagentCommand.text, /subagent/)
 
+// Only registered providers start a model token. A standalone -- ends model parsing.
+for (const [rawInput, instruction, expected] of [
+  ['src/main.js 继续检查', 'src/main.js 继续检查'],
+  ['-- deepseek/notes.md keep -- literal', 'deepseek/notes.md keep -- literal'],
+  ['deepseek/deepseek-chat -- src/main.js', 'src/main.js', route],
+  ['--debug src/main.js', '--debug src/main.js'],
+]) {
+  const agent = { session: { ...session2, id: `command-${createdCount}` }, status: 'idle' }
+  const reply = await command.handler({ agent, rawInput, signal: new AbortController().signal })
+  assert.equal(reply.kind, 'success', reply.text)
+  assert.deepEqual(modelAtPrompt, expected)
+  assert.ok(promptedRequest.content[0].text.includes(`继续指令: ${instruction}`), rawInput)
+  assert.deepEqual(archives.splice(0), [[agent.session.id]])
+}
+
 // Only an accepted continuation earns an archive. The tool must return before
 // the source Agent can go idle, or the two would wait for each other forever.
 {
@@ -1023,6 +1087,14 @@ assert.match(subagentCommand.text, /subagent/)
     { agent, signal: new AbortController().signal, concludeTurn() {} },
   )
   const { create, prompt } = ctx.sessionController
+  const savedPrompt = promptedRequest
+  const { resolveAgent } = ctx.sessionController
+  ctx.sessionController.resolveAgent = async () => ({ agent: { model: { select() { throw new Error('selection failed') } } } })
+  agent.model = { current: () => route }
+  await assert.rejects(handoff(), /selecting model deepseek\/deepseek-chat failed: selection failed.*handoff document/)
+  assert.equal(promptedRequest, savedPrompt, 'failed inheritance must not queue a default model')
+  ctx.sessionController.resolveAgent = resolveAgent
+  delete agent.model
   ctx.sessionController.create = async () => { throw new Error('create failed') }
   await assert.rejects(handoff(), /create failed/)
   ctx.sessionController.create = create
@@ -1062,6 +1134,35 @@ assert.match(subagentCommand.text, /subagent/)
   releaseIdle()
   await setImmediate()
   assert.deepEqual(archives, [])
+  for (const change of ['tree', 'select', 'import', 'import-ready', 'remove', 'priority', 'annotation', 'delivery', 'reply', null]) {
+    agent.status = 'running'
+    await handoff(true)
+    for (const event of ['request', 'report', 'failure']) lateEvents.push({ type: `plugin:timeline/${event}` })
+    if (change) lateEvents.push({ type: `plugin:timeline/${change}` })
+    lateEvents.push({ type: 'tool/result' }, { type: 'turn/end' })
+    agent.session.seq = lateEvents.length
+    agent.status = 'idle'
+    releaseIdle()
+    await setImmediate()
+    assert.deepEqual(archives.splice(0), change ? [] : [[agent.session.id]], change ?? 'reports alone do not block archiving')
+  }
+  // Reports can arrive before prompt admission as well as while waiting for idle.
+  ctx.sessionController.create = req => {
+    lateEvents.push({ type: 'plugin:timeline/request' }, { type: 'plugin:timeline/report' })
+    agent.session.seq = lateEvents.length
+    return create(req)
+  }
+  ctx.sessionController.prompt = (...args) => {
+    lateEvents.push({ type: 'plugin:timeline/failure' })
+    agent.session.seq = lateEvents.length
+    return prompt(...args)
+  }
+  assert.equal((await handoff(true)).sourceChanged, false)
+  assert.doesNotMatch(promptedRequest.content[0].text, /快照后原会话有变动/)
+  releaseIdle()
+  await setImmediate()
+  assert.deepEqual(archives.splice(0), [[agent.session.id]])
+  ctx.sessionController.prompt = prompt
   ctx.sessionController.create = req => { addInput(); return create(req) }
   const stale = await handoff(true)
   ctx.sessionController.create = create

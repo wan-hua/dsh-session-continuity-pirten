@@ -81,7 +81,8 @@ export function buildContinuity({ session, events, incoming, args, projections }
   const team = values.agentTeam
   const timeline = values.timeline
   const tree = timeline?.trees?.find(t => t.id === timeline.activeTreeId)
-  if (team?.failure || timeline?.error) warnings.push('projection')
+  if (team?.failure) warnings.push('projection')
+  if (timeline?.error) warnings.push('timeline-report')
   const state = {
     root: prior?.root || args.goal?.trim() || goal?.objective,
     constraints: Array.isArray(args.constraints) ? strings(args.constraints) : strings(prior?.constraints),
@@ -91,7 +92,7 @@ export function buildContinuity({ session, events, incoming, args, projections }
     timeline: prior?.timeline,
   }
   if (!team?.failure && team?.tasks?.length) state.team = { source: session.id, tasks: portableTasks(team.tasks, true) }
-  if (!timeline?.error && tree?.tasks?.length) state.timeline = { source: session.id, tasks: portableTasks(tree.tasks, false) }
+  if (tree?.tasks?.length) state.timeline = { source: session.id, tasks: portableTasks(tree.tasks, false) }
   if (state.team?.tasks?.some(task => task.after?.includes('?')) || state.timeline?.tasks?.some(task => task.parent === '?')) warnings.push('projection')
   return { state, goal, upstream: prior && incoming.path, warnings: [...new Set(warnings)] }
 }
@@ -117,5 +118,6 @@ export function continuityText(info, args, en) {
   if (warnings.includes('events')) lines.push(en ? 'Session events unavailable. Verify prior instructions.' : '无法读取会话事件，请核对历史指示。')
   if (warnings.includes('quote')) lines.push(en ? 'Unmatched correction omitted. Check the original input.' : '有修正未能匹配原文，已略过，请核对原始输入。')
   if (warnings.includes('projection')) lines.push(en ? 'Task or goal snapshot incomplete. Check live state.' : '任务或目标快照不完整，请核对现场。')
+  if (warnings.includes('timeline-report')) lines.push(en ? 'Timeline report generation failed; task state was preserved. Check the report if needed.' : 'Timeline 报告生成失败；任务状态仍已保留，需要时请核对报告。')
   return lines.join('\n')
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { setImmediate } from 'node:timers/promises'
 import { installSessionIdReuse } from './session-id-reuse.js'
 import { apply } from './index.js'
 
@@ -10,8 +11,30 @@ class PiAiAdapter {
 class DeepSeekAdapter extends PiAiAdapter {}
 const pi = new PiAiAdapter()
 const sessions = new Map()
-const workingDirectory = { get: session => session.cwd ?? session.header.cwd }
-const workspaceRegistry = { resolveBySession: id => ({ id: sessions.get(id).header.workspace ?? 'main' }) }
+const agents = { get(id) {
+  const session = sessions.get(id)
+  if (session && !session.detached) return { id, session }
+} }
+const subagents = {
+  rootOf(agent) {
+    while (agent?.session.header.parentSession) agent = agents.get(agent.session.header.parentSession)
+    return agent
+  },
+}
+let failWorkingDirectory = false
+const workingDirectory = {
+  get(session) {
+    if (failWorkingDirectory && session.id === 'service-error') throw new Error('directory unavailable')
+    return session.cwd ?? session.header.cwd
+  },
+  host: session => session.host,
+}
+// Workspace membership outlives the in-memory Session.
+const membership = new Map()
+const workspaceRegistry = { resolveBySession(id) {
+  const workspace = membership.get(id)
+  return workspace === null ? undefined : { id: workspace ?? 'main' }
+} }
 const events = new EventEmitter()
 const config = { sessionIdReuseEnabled: false, sessionIdReuseThreshold: 20 }
 const llm = {
@@ -32,7 +55,7 @@ const llm = {
 }
 const original = { ...llm }
 const ctx = {
-  get: name => ({ llm, sessions, workspaceRegistry, workingDirectory })[name],
+  get: name => ({ llm, sessions, agents, subagents, workspaceRegistry, workingDirectory })[name],
   on(name, fn) {
     events.on(name, fn)
     return () => events.off(name, fn)
@@ -45,7 +68,9 @@ const ctx = {
   },
 }
 const changes = []
-const dispose = installSessionIdReuse(ctx, () => config, session => ({ step: session.step }), id => {
+const dispose = installSessionIdReuse(ctx, () => config, session => ({
+  reuseStep: session.step, step: session.step + (session.header.isSeeded ? 25 : 0),
+}), id => {
   changes.push(id)
   if (id === 'old-endpoint') throw new Error('observer failed')
 })
@@ -59,16 +84,21 @@ function status(id, status) {
   session.status = status
   events.emit('agent/status', { agent: { session, status }, status })
 }
+function release(id) {
+  const session = sessions.get(id)
+  sessions.delete(id)
+  events.emit('session/disposed', session)
+}
 function close(id) {
   status(id, 'idle')
-  events.emit('session/disposed', sessions.get(id))
-  sessions.delete(id)
+  release(id)
 }
 function prepare(provider = 'p', model = 'm', adapter = pi) {
   llm.adapters.set(provider, { adapter })
   return llm.prepareCall({ provider, model })
 }
 async function request(id, step = 1, extra = {}, header = {}, adapter = pi, prepared) {
+  if ('workspace' in header) membership.set(id, header.workspace)
   if (!sessions.has(id)) sessions.set(id, { id, header: { cwd: '/w', isSeeded: false, ...header } })
   const session = sessions.get(id)
   if (session.status !== 'running') status(id, 'running')
@@ -90,12 +120,14 @@ status('disabled', 'idle')
 enable(true)
 assert.deepEqual(changes, [undefined])
 assert.equal(await request('short'), 'short')
+assert.equal(info('short').reason, 'noMatch')
 assert.deepEqual(changes, [undefined, 'short'])
 const beforeRequest = Date.now()
 assert.equal(await request('short', 19), 'short')
 const { at, ...short } = info('short')
 assert.ok(at >= beforeRequest && at <= Date.now())
-assert.deepEqual(short, { status: 'own', cacheId: 'short', reason: 'noMatch', threshold: 20, model: 'm', api: model.api, eligibility: 'busy' })
+assert.deepEqual(short, { status: 'own', cacheId: 'short', reason: 'notFirst', threshold: 20, model: 'm', api: model.api,
+  eligibility: 'busy', eligibilityStep: 19, eligibilityThreshold: 20 })
 assert.equal(await request('parallel'), 'parallel') // still running, not a candidate
 assert.equal(info('short').eligibility, 'busy')
 status('short', 'idle')
@@ -116,7 +148,7 @@ const loan = info('old-endpoint')
 assert.ok(loan.at >= beforeLoan && loan.at <= Date.now())
 assert.deepEqual(loan, {
   status: 'reused', cacheId: 'short', sourceId: 'short', sourceSteps: 19, threshold: 20,
-  model: 'm', api: model.api, at: loan.at, eligibility: 'busy',
+  model: 'm', api: model.api, at: loan.at, eligibility: 'busy', eligibilityStep: 1, eligibilityThreshold: 20,
 })
 assert.ok(Object.isFrozen(loan))
 assert.deepEqual(info('short'), { status: 'lent', cacheId: 'short', targetId: 'old-endpoint', model: 'm', api: model.api, at: loan.at })
@@ -134,11 +166,36 @@ assert.equal(info('unknown').cacheId, undefined)
 status('unknown', 'idle')
 assert.equal(await request('unknown-next'), 'unknown-next')
 pi.snapshot = first
-assert.equal(await request('child', 1, {}, { origin: 'subagent', parentSession: 'short' }), 'child')
+const serviceKey = await request('service-error', 1, {}, { cwd: '/service-error' })
+status('service-error', 'idle')
+assert.equal(info('service-error').eligibility, 'eligible')
+failWorkingDirectory = true
+assert.equal(await request('service-error', 2, {}, { cwd: '/service-error' }), 'service-error')
+failWorkingDirectory = false
+status('service-error', 'idle')
+assert.equal(await request('service-error-borrower', 1, {}, { cwd: '/service-error' }), 'service-error-borrower')
+assert.equal(await request('service-error', 3, {}, { cwd: '/service-error' }), serviceKey)
+for (const [name, adapter] of [['unsupported', new DeepSeekAdapter()], ['unknown', pi]]) {
+  const header = { cwd: `/${name}-route` }
+  const id = `${name}-owner`
+  await request(id, 1, {}, header)
+  status(id, 'idle')
+  assert.equal(info(id).eligibility, 'eligible')
+  if (name === 'unknown') pi.snapshot = { models: { getModel: () => undefined } }
+  await request(id, 2, {}, header, adapter)
+  pi.snapshot = first
+  status(id, 'idle')
+  assert.equal(info(id).status, name)
+  assert.equal(await request(`${name}-peer`, 1, {}, header), `${name}-peer`)
+  await request(id, 3)
+  status(id, 'idle')
+  assert.equal(await request(`${name}-back`, 1, {}, header), id)
+}
+assert.equal(await request('side', 1, {}, { origin: 'side', parentSession: 'short' }), 'side')
 assert.equal(await request('seeded', 1, {}, { isSeeded: true }), 'seeded')
 assert.equal(await request('title', 1, { purpose: 'session-title' }), 'title')
 assert.equal(await request('direct', 1, {}, {}, new DeepSeekAdapter()), 'direct')
-assert.equal(info('child').reason, 'session')
+assert.equal(info('side').reason, 'session')
 assert.equal(info('seeded').reason, 'session')
 assert.equal(info('title'), undefined)
 assert.equal(info('direct').status, 'unsupported')
@@ -164,7 +221,8 @@ assert.equal(await request('short', 22, { model: 'other' }), resumed)
 assert.equal(await request('next'), 'short') // retry
 assert.equal(info('next'), next)
 assert.notEqual(await request('next', 2, { model: 'other' }), 'short')
-assert.deepEqual(info('next'), { status: 'own', cacheId: 'next', reason: 'route', model: 'other', api: model.api, eligibility: 'busy', at: info('next').at })
+assert.deepEqual(info('next'), { status: 'own', cacheId: 'next', reason: 'route', model: 'other', api: model.api,
+  eligibility: 'busy', eligibilityStep: 2, eligibilityThreshold: 20, at: info('next').at })
 assert.equal(await request('next', 2, {}, {}, new DeepSeekAdapter()), 'next')
 assert.equal(info('next').status, 'unsupported')
 assert.equal(info('next').cacheId, undefined)
@@ -198,7 +256,81 @@ assert.notEqual(await request('after-resume', 2), 'after-resume')
 assert.notEqual(await request('borrower', 3), 'after-resume')
 assert.equal(await request('third', 2), 'after-resume')
 status('third', 'idle')
+
+// A fork's step here is local, after the projection excludes inherited history.
+const root = { cwd: '/workers' }
+const spawn = { ...root, origin: 'subagent', parentSession: 'root' }
+const fork = { ...spawn, parentSession: 'native-parent', isSeeded: true }
+sessions.set('cold-root', { id: 'cold-root', header: root })
+const coldChild = { ...spawn, parentSession: 'cold-root' }
+await request('cold-source', 1, {}, coldChild)
+status('cold-source', 'idle')
+// The Agent registry detaches before the Session store. A pane can first read in between.
+sessions.get('cold-source').detached = true
+assert.equal(info('cold-source').eligibility, 'route')
+const beforeRelease = changes.length
+release('cold-source')
+assert.deepEqual(changes.slice(beforeRelease), ['cold-source'])
+assert.equal(info('cold-source').eligibility, 'eligible')
+assert.equal(info('cold-root'), undefined)
+assert.equal(await request('cold-peer', 1, {}, coldChild), 'cold-source', 'no parent request or binding required')
+const host = { id: 'machine-a', cwd: '/project' }
+const onHost = (id, executionHost) => {
+  sessions.set(id, { id, header: coldChild, host: executionHost })
+  return request(id)
+}
+await onHost('remote', host)
+close('remote')
+assert.equal(await request('local', 1, {}, coldChild), 'local')
+assert.equal(await onHost('other-host', { ...host, id: 'machine-b' }), 'other-host')
+assert.equal(await onHost('other-host-cwd', { ...host, cwd: '/elsewhere' }), 'other-host-cwd')
+assert.equal(await onHost('remote-peer', { ...host }), 'remote')
+const peer = sessions.get('remote-peer')
+peer.host = undefined
+events.emit('session/event', peer, { type: 'workspace-root/change', data: { cwd: peer.header.cwd } })
+close(peer.id)
+assert.equal(await onHost('after-host-change', host), 'after-host-change')
+assert.equal(await request(peer.id, 2, {}, coldChild), peer.id)
+sessions.get(peer.id).host = host
+assert.equal(await request(peer.id, 3), 'remote', 'returning to the original host restores the borrowed key')
+await request('root', 1, {}, root)
+status('root', 'idle')
+await request('native-parent', 25, {}, spawn, new DeepSeekAdapter())
+assert.equal(info('native-parent').reason, 'api')
+assert.equal(await request('spawn', 1, {}, spawn), 'spawn', 'children cannot borrow a root ID')
+assert.equal(await request('busy-peer', 1, {}, fork), 'busy-peer')
+assert.equal(await request('spawn', 19), 'spawn')
+status('spawn', 'idle')
+assert.equal(info('spawn').eligibility, 'eligible')
+assert.equal(await request('root-peer', 1, {}, root), 'root', 'roots cannot borrow a newer child ID')
+assert.equal(await request('other-tree', 1, {}, { ...spawn, parentSession: 'root-peer' }), 'other-tree')
+await request('root', 25, {}, root, new DeepSeekAdapter())
+assert.equal(info('root').reason, 'api')
+membership.set('root', 'other')
+assert.equal(info('spawn').eligibility, 'route')
+assert.equal(await request('different-workspace', 1, {}, fork), 'different-workspace')
+membership.set('root', 'main')
+assert.equal(await request('different-cwd', 1, {}, { ...fork, cwd: '/elsewhere' }), 'different-cwd')
+assert.equal(await request('different-model', 1, { model: 'other' }, fork), 'different-model')
+assert.deepEqual(await Promise.all([request('fork', 1, {}, fork), request('rival', 1, {}, fork)]), ['spawn', 'rival'])
+assert.equal(info('spawn').targetId, 'fork')
+assert.equal(info('fork').sourceSteps, 19)
+close('fork')
+membership.set('root', 'other')
+assert.equal(info('fork').eligibility, 'route', 'a released child still follows its root workspace')
+membership.set('root', 'main')
+assert.equal(await request('next-spawn', 1, {}, spawn), 'spawn')
+assert.equal(info('next-spawn').sourceId, 'fork')
+assert.equal(info('next-spawn').sourceSteps, 1)
+assert.equal(await request('next-spawn', 20), 'spawn')
+status('next-spawn', 'idle')
+assert.equal(info('next-spawn').eligibility, 'limit')
+assert.equal(await request('at-child-limit', 1, {}, fork), 'at-child-limit')
+status('at-child-limit', 'idle')
 enable(false)
+assert.equal(info('at-child-limit'), undefined)
+assert.equal(await request('disabled-child', 1, {}, spawn), 'disabled-child')
+assert.equal(info('disabled-child'), undefined)
 assert.equal(changes.at(-1), undefined)
 assert.equal(info('third'), undefined)
 assert.equal(info('short'), undefined)
@@ -233,6 +365,26 @@ status('newer', 'idle')
 assert.equal(await request('most-recent'), 'newer')
 sessions.get('older').cwd = '/moved'
 assert.equal(await request('after-move'), 'after-move')
+events.emit('session/event', sessions.get('older'), { type: 'workspace-root/change' })
+close('older')
+assert.equal(info('older').eligibility, 'route')
+assert.equal(await request('after-move-closed'), 'after-move-closed')
+
+const ungrouped = { cwd: '/ungrouped', workspace: null }
+await request('ungrouped', 1, {}, ungrouped)
+status('ungrouped', 'idle')
+assert.equal(info('ungrouped').eligibility, 'eligible')
+close('ungrouped')
+assert.equal(info('ungrouped').eligibility, 'eligible')
+assert.equal(await request('ungrouped-next', 1, {}, ungrouped), 'ungrouped')
+const groupA = { cwd: '/moved-workspace', workspace: 'A' }
+await request('moved', 1, {}, groupA)
+status('moved', 'idle')
+membership.set('moved', 'B')
+assert.equal(info('moved').eligibility, 'route')
+close('moved')
+assert.equal(info('moved').eligibility, 'route')
+assert.equal(await request('moved-peer', 1, {}, groupA), 'moved-peer')
 
 for (let i = 0; i <= 64; i++) {
   await request(`closed-${i}`, 1, {}, { cwd: `/closed-${i}` })
@@ -301,6 +453,16 @@ assert.deepEqual(llm, original)
   await request('source')
   assert.equal((await read(donor))[0][1].status, 'own')
   status('source', 'idle')
+  assert.equal((await read(donor))[0][1].eligibility, 'eligible')
+  // The host emits before the entity's write continuation publishes its new members.
+  const change = { domain: 'workspace', table: 'workspaces', key: 'main', operation: 'put' }
+  events.emit('domain/changed', change)
+  await Promise.resolve()
+  membership.set('source', null)
+  await setImmediate()
+  assert.equal((await read(donor))[0][1].eligibility, 'route')
+  membership.set('source', 'main')
+  events.emit('domain/changed', change)
   assert.equal((await read(donor))[0][1].eligibility, 'eligible')
   config.sessionIdReuseThreshold = 1
   events.emit('loader/volatile-update', [['sessionIdReuseThreshold']])

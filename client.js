@@ -76,7 +76,7 @@ window.__ModuleLoader__.load({
         why_notFirst: '仅在新会话的第一步尝试复用。',
         why_route: '请求环境已变化，本次未使用借入的 ID。',
         why_api: '当前模型接口不支持复用。',
-        why_session: '仅普通顶层会话支持复用，不包括子会话和预置历史会话。',
+        why_session: '仅普通顶层会话或能确定根会话的本地子代理可参与复用；子代理仅在同一子代理树内互借。',
         why_host: '当前版本的宿主不支持会话 ID 复用。',
         why_unknown: '没有可核实的请求记录，暂时无法判断是否复用。',
         eligibility_eligible: '当前空闲且步数低于阈值，可供匹配的新会话尝试复用（不保证复用成功）。',
@@ -86,6 +86,10 @@ window.__ModuleLoader__.load({
         eligibility_unknown: '当前资格无法确认；不会假定此会话可复用。',
         currentEligibility: '当前出借资格', currentSteps: '本会话步数', reuseHistory: '上次请求结果', reuseHistoryReason: '上次未复用原因', reuseBorrowedIn: '上次已借入', reuseUnavailable: '资格未知',
         reuse_eligible: '可复用', reuse_busy: '运行中', reuse_limit: '已达阈值', reuse_route: '环境不符',
+        reuse_updating: '更新中',
+        eligibility_updating: '复用资格正在同步，暂不判断当前是否可复用。',
+        handoffInputBlocked: '请先发送或处理当前草稿、引用和附件；交接不会替换未发送的输入。',
+        handoffInputUnavailable: '无法读取当前输入状态，交接已暂时禁用以保护草稿。',
         upstreamId: '上游缓存 ID', previousId: '原缓存 ID', localId: '本地会话 ID',
         copy: '复制', copied: '已复制', copyFailed: '复制失败，请手动选择 ID 复制。',
         reuseSource: '来源会话', reuseTarget: '借给会话', sourceSteps: '来源步数 / 阈值',
@@ -221,7 +225,7 @@ window.__ModuleLoader__.load({
         why_notFirst: 'Only the first step of a new session can borrow an ID.',
         why_route: 'The request environment changed. This request did not use the borrowed ID.',
         why_api: 'This model API does not support reuse.',
-        why_session: 'Only ordinary top-level sessions are eligible, not child sessions or those with seeded history.',
+        why_session: 'Reuse is limited to ordinary top-level sessions and local subagents with a determinable root; subagents can borrow only within the same subagent tree.',
         why_host: 'This version of the host does not support session ID reuse.',
         why_unknown: 'No request record is available to verify reuse.',
         eligibility_eligible: 'Idle and below the step threshold: a matching new session may reuse this ID (not guaranteed).',
@@ -231,6 +235,10 @@ window.__ModuleLoader__.load({
         eligibility_unknown: 'Eligibility cannot be confirmed; this session is not assumed reusable.',
         currentEligibility: 'Current lending eligibility', currentSteps: 'This session steps', reuseHistory: 'Last request', reuseHistoryReason: 'Reason not reused last time', reuseBorrowedIn: 'Borrowed last time', reuseUnavailable: 'Eligibility unknown',
         reuse_eligible: 'Reusable', reuse_busy: 'Running', reuse_limit: 'At step limit', reuse_route: 'Environment mismatch',
+        reuse_updating: 'Updating',
+        eligibility_updating: 'Reuse eligibility is syncing; current eligibility is not yet confirmed.',
+        handoffInputBlocked: 'Send or handle the current draft, references, and attachments first. Handoff will not replace unsent input.',
+        handoffInputUnavailable: 'Current input state is unavailable. Handoff is disabled to protect your draft.',
         upstreamId: 'Upstream cache ID', previousId: 'Previous cache ID', localId: 'Local session ID',
         copy: 'Copy', copied: 'Copied', copyFailed: 'Could not copy. Select the ID and copy it manually.',
         reuseSource: 'Borrowed from', reuseTarget: 'Lent to', sourceSteps: 'Source steps / limit',
@@ -710,7 +718,17 @@ window.__ModuleLoader__.load({
         () => reuseFeed.get(sessionId),
       )
       if (!enabled) return null
-      return { ...(record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }), thresholdNow: savedThreshold ?? view?.reuseThreshold }
+      const snapshotComplete = Number.isSafeInteger(record?.eligibilityStep) && record.eligibilityStep >= 0
+        && Number.isSafeInteger(record?.eligibilityThreshold) && record.eligibilityThreshold > 0
+      // A verdict and the numbers behind it must come from one publication.
+      const incomplete = !snapshotComplete && ['eligible', 'busy', 'limit', 'route'].includes(record?.eligibility)
+      const updating = incomplete || (snapshotComplete && Number.isSafeInteger(savedThreshold) && record.eligibilityThreshold !== savedThreshold)
+      return {
+        ...(record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }),
+        eligibility: updating ? 'updating' : record?.eligibility,
+        stepNow: incomplete ? undefined : snapshotComplete ? record.eligibilityStep : view?.step,
+        thresholdNow: incomplete ? undefined : snapshotComplete ? record.eligibilityThreshold : savedThreshold ?? view?.reuseThreshold,
+      }
     }
 
     function IdRow({ label, id, t }) {
@@ -762,7 +780,7 @@ window.__ModuleLoader__.load({
       'openai-codex-responses': 'Codex Responses', 'azure-openai-responses': 'Azure OpenAI Responses',
     }
 
-    function ReuseEntry({ reuse, step, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
+    function ReuseEntry({ reuse, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
       const { status, cacheId, reason, sourceId, targetId, sourceSteps, threshold, thresholdNow, eligibility, api, model, at } = reuse
       const pop = React.useRef(null)
       React.useEffect(() => {
@@ -780,12 +798,12 @@ window.__ModuleLoader__.load({
       const lent = status === 'lent'
       const related = lent ? targetId : sourceId
       const label = t(`reuse_${status}`)
-      const current = ['eligible', 'busy', 'limit', 'route'].includes(eligibility) ? eligibility
+      const current = ['eligible', 'busy', 'limit', 'route', 'updating'].includes(eligibility) ? eligibility
         : ['lent', 'unsupported', 'waiting'].includes(status) ? status : 'unknown'
       const currentLabel = current === 'unknown' ? t('reuseUnavailable') : t(`reuse_${current}`)
       const color = current === 'eligible' ? LEVEL_COLOR.low : current === 'busy' || current === 'limit' || current === 'route' || status === 'fresh'
         ? LEVEL_COLOR.watch : status === 'reused' ? LEVEL_COLOR.low : LEVEL_COLOR.manual
-      const stepValue = step != null && Number.isFinite(Number(step)) ? Number(step) : '—'
+      const stepValue = Number.isSafeInteger(reuse.stepNow) ? reuse.stepNow : '—'
       const thresholdValue = Number.isInteger(thresholdNow) && thresholdNow > 0 ? thresholdNow : '—'
       const stepSummary = `${t('currentSteps')} ${stepValue} / ${thresholdValue}`
       const title = `${t('sessionIdReuseEnabled')} · ${currentLabel} · ${stepSummary}${cacheId ? ` · ${cacheId.slice(0, 8)}` : ''}`
@@ -808,7 +826,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dsh-handoff-icon-button', autoFocus: true, 'aria-label': t('close'), onClick: close }, '×')),
           h('div', { className: 'dsh-handoff-status-copy' },
             h('strong', { style: { color } }, currentLabel),
-            h('p', null, ['eligible', 'busy', 'limit', 'route'].includes(current)
+            h('p', null, current === 'updating' ? t('eligibility_updating') : ['eligible', 'busy', 'limit', 'route'].includes(current)
               ? t(`eligibility_${current}`)
               : eligibility === 'unknown' ? t('eligibility_unknown') : t(`why_${why}`))),
           row('currentSteps', `${stepValue} / ${thresholdValue}`),
@@ -828,6 +846,9 @@ window.__ModuleLoader__.load({
     function HandoffStrip(props) {
       const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions } = props
       const view = useProjection(PROJECTION_KEY)
+      const inputReady = props.useInput?.(state => state?.phase === 'plain' && state.draft === ''
+        && Array.isArray(state.occurrences) && state.occurrences.length === 0
+        && Array.isArray(state.attachmentIds) && state.attachmentIds.length === 0)
       const reuse = useReuseStatus(props, view)
       const [panel, setPanel] = React.useState('')
       const open = panel === 'handoff'
@@ -921,6 +942,9 @@ window.__ModuleLoader__.load({
       const pending = view?.handoffPending === true || sent
       const accent = succeeded ? LEVEL_COLOR.low : LEVEL_COLOR[level] ?? LEVEL_COLOR.low
       const canOpen = succeeded && typeof view?.newSessionId === 'string' && view.newSessionId !== ''
+      const inputWarning = !inputActions ? t('unavailable') : inputReady === true ? undefined
+        : t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
+      const canRequestHandoff = !!inputActions && inputReady === true && !succeeded && !pending
       const statusLabel = succeeded ? t('done') : pending ? t('handoff') : levelLabel(t, level)
       // The pip mirrors the popover dot so the collapsed strip carries the same
       // signal without needing a word: green = healthy, blue = watch,
@@ -963,7 +987,7 @@ window.__ModuleLoader__.load({
       }, [defaultPrompt])
 
       const requestHandoff = React.useCallback(() => {
-        if (inputActions === undefined || succeeded) return
+        if (!canRequestHandoff) return
         let prompt = activePrompt
           .replaceAll('{pct}', pct(ratio))
           .replaceAll('{turn}', String(turn))
@@ -981,7 +1005,7 @@ window.__ModuleLoader__.load({
         inputActions.submit()
         setSent(true)
         setPanel('')
-      }, [activePrompt, inputActions, level, model, models, preset, presets, ratio, step, succeeded, t, turn])
+      }, [activePrompt, canRequestHandoff, inputActions, level, model, models, preset, presets, ratio, step, t, turn])
 
       const openNewSession = React.useCallback(() => {
         const id = view?.newSessionId
@@ -997,7 +1021,7 @@ window.__ModuleLoader__.load({
         }
       }, [getSessions, getUiWorkspace, view?.newSessionId])
 
-      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, step: view?.step, trigger: reuseTrigger,
+      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, trigger: reuseTrigger,
         expanded: panel === 'reuse', toggle: () => setPanel(panel === 'reuse' ? '' : 'reuse') })
       if (view === undefined || view === null) {
         return h(
@@ -1198,13 +1222,15 @@ window.__ModuleLoader__.load({
                     ? { background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)' }
                     : { background: accent },
                   onClick: canOpen ? openNewSession : requestHandoff,
-                  disabled: canOpen ? false : inputActions === undefined || succeeded || pending,
-                  title: inputActions === undefined ? t('unavailable') : undefined,
+                  disabled: !canOpen && !canRequestHandoff,
+                  title: canOpen ? undefined : inputWarning,
                 },
                 canOpen ? t('openNew') : succeeded ? t('done') : pending ? t('handoff') : level === 'low' ? t('early') : t('now'),
               ),
             ),
-            h('p', { className: 'dsh-handoff-note' }, t('note')),
+            !canOpen && inputWarning
+              ? h('p', { className: 'dsh-handoff-note', role: 'status' }, inputWarning)
+              : h('p', { className: 'dsh-handoff-note' }, t('note')),
           ),
         h(
           'button',
