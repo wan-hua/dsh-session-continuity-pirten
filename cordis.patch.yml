@@ -49,8 +49,9 @@
         transcriptReasoning: false
         # Include tool results. The transcript always records tool call arguments.
         transcriptToolOutput: true
-        # Snapshot the session's subagents at handoff time: off = ignore them,
-        # keep = document only, interrupt = also request interruption after saving the index.
+        # Threshold handoffs wait for the tree and include returned results.
+        # off = no detail snapshots, keep = document only, interrupt = also request
+        # interruption after saving the index for manual, below-threshold handoffs.
         subagents: interrupt
         # Add resume instructions for unfinished direct children with details.
         subagentTakeover: true

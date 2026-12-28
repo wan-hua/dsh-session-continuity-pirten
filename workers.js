@@ -28,8 +28,93 @@ function excerpt(text, max) {
   return line.length <= max ? line : `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`
 }
 
+// A settlement can wake the parent and be claimed by a rejected pre-step.
+// Neither the current inbox nor user/message alone is a complete result log.
+export function captureWorkerMessages(join, messages) {
+  if (!join) return
+  for (const message of messages) {
+    const { kind, senderSessionId } = message.source ?? {}
+    if (!senderSessionId || (kind !== 'agent-message' && kind !== 'subagent-settled')) continue
+    join.messages.set(message.id ?? message, message)
+  }
+}
+
+export async function joinTree({ service, agents, agent, live, join, pending, signal }) {
+  const { session } = agent
+  const list = async () => {
+    if (!service?.listDescendants) return []
+    const rows = await listWorkers(service, session.id)
+    const running = [...rows.values()].filter(item => item.activity === 'running')
+    for (const item of running) join.running.add(item.id)
+    return running
+  }
+  let running = await list()
+  for (;;) {
+    signal.throwIfAborted()
+    const seq = session.seq
+    let joined = false
+    if (service?.waitForTreeWork) {
+      joined = await service.waitForTreeWork(agent)
+    } else if (running.length) {
+      // Older Hosts do not expose the tree barrier. Never interrupt or guess.
+      await Promise.all(running.map(({ id }) => {
+        const child = agents?.get?.(id)
+        if (!child?.whenIdle || child.status === 'idle') throw new Error(`Cannot confirm subagent settlement: ${id}`)
+        return child.whenIdle()
+      }))
+      running = await list()
+      joined = true
+    }
+    // The old activation releases its slot before its replacement is admitted.
+    const starts = pending()
+    if (starts.length) await Promise.all(starts)
+    signal.throwIfAborted()
+    // Legacy tools run inline: the driver cannot go idle before the tool returns.
+    if (!joined && !starts.length && seq === session.seq && (!live || agent.status !== 'running')) return
+    if (live) await agent.whenIdle()
+  }
+}
+
+export function workerResults(join, events, successors) {
+  if (!join) return
+  for (const event of events ?? []) {
+    if ((event.seq ?? -1) < join.from) continue
+    if (event.type === 'agent/inbox/spliced') captureWorkerMessages(join, event.data?.inserted ?? [])
+    if (event.type === 'user/message') captureWorkerMessages(join, [event.data])
+  }
+  for (const { source, content } of join.messages.values()) {
+    const id = source.senderSessionId
+    if (source.kind === 'subagent-settled' && (successors.has(id) || join.results.get(id)?.failedStart)) continue
+    const row = join.results.get(id) ?? { texts: [] }
+    const text = content?.filter(b => b?.type === 'text').map(b => b.text).join('\n').trim()
+    if (text && !row.texts.includes(text)) row.texts.push(text)
+    if (source.stopReason) row.reason = source.stopReason
+    join.results.set(id, row)
+  }
+  // Nested and external activations may have no durable log or direct notice.
+  for (const [id, end] of join.ended) {
+    if (successors.has(id) || join.results.get(id)?.reason) continue
+    const row = join.results.get(id) ?? { texts: [] }
+    const text = end.lastAssistantMessage?.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+    if (text && !row.texts.includes(text)) row.texts.push(text)
+    row.reason = end.stopReason
+    join.results.set(id, row)
+  }
+}
+
+export function workerResultText(results, config, full = false) {
+  if (!results?.size) return ''
+  const lines = []
+  for (const [id, { reason, texts }] of results) {
+    const text = texts.join('\n')
+    const body = full || text.length <= config.subagentChars ? text : `${text.slice(0, config.subagentChars)}…`
+    lines.push(`- ${id} (${reason ?? 'message'}):\n${body.replace(/^/gm, '  > ')}`)
+  }
+  return lines.join('\n')
+}
+
 /** Keep direct-child detail limits separate from the complete pre-interrupt index. */
-export async function collectSubagents({ service, query, logger, session, config, agent, summarizeSubagentEvents, beforeInterrupt }) {
+export async function collectSubagents({ service, query, logger, session, config, agent, summarizeSubagentEvents, beforeInterrupt, join, successors }) {
   const report = {
     available: false, total: 0, running: 0, omitted: 0, items: [], index: [],
     interruptRequested: 0, interruptConfirmed: 0, interruptFailed: 0,
@@ -44,7 +129,7 @@ export async function collectSubagents({ service, query, logger, session, config
     logger?.warn?.(`session_handoff could not list subagents: ${error}`)
     return report
   }
-  const initial = [...workers.values()]
+  const initial = [...workers.values()].filter(item => !successors?.has(item.id))
   const children = initial.filter(item => !item.diagnostic)
   const running = children.filter(item => item.activity === 'running')
   let direct = children.filter(item => item.depth === 1)
@@ -67,21 +152,30 @@ export async function collectSubagents({ service, query, logger, session, config
         if (!item.diagnostic && item.mode !== 'external' && typeof query?.readSession === 'function') {
           try {
             const log = await query.readSession(item.id)
-            if (log) summary = summarizeSubagentEvents(log, config.subagentChars, item.parentId)
+            if (log) summary = summarizeSubagentEvents(log, config.subagentChars, item.parentId, join?.running.has(item.id))
           } catch (error) {
             logger?.warn?.(`session_handoff could not read subagent ${item.id}: ${error}`)
           }
         }
+        if (join?.running.has(item.id) && !join.results.get(item.id)?.reason && summary?.result) {
+          const row = join.results.get(item.id) ?? { texts: [] }
+          if (!row.texts.includes(summary.result)) row.texts.push(summary.result)
+          row.reason = summary.lastTurnReason
+          join.results.set(item.id, row)
+        }
         if (full) Object.assign(item, summary)
         item.shortTask = excerpt(summary?.task, 96)
-        item.unfinished = item.activity !== 'inactive' || summary?.lastTurnReason !== 'completed' || !summary.progress?.trim()
+        const delivered = join?.results.get(item.id)
+        item.unfinished = delivered?.reason
+          ? delivered.reason !== 'completed' || !delivered.texts.length
+          : item.activity !== 'inactive' || summary?.lastTurnReason !== 'completed' || !summary.progress?.trim()
       }
     }))
   }
 
   await snapshot(initial)
   report.index = initial.filter(item => item.unfinished)
-  if (config.subagents === 'interrupt' && running.length) {
+  if (!join && config.subagents === 'interrupt' && running.length) {
     const interrupt = typeof service.interrupt === 'function' ? service.interrupt.bind(service) : undefined
     if (interrupt) await beforeInterrupt?.(report)
     const authority = agent === undefined ? { kind: 'user' } : { kind: 'ancestor', agent }
@@ -119,7 +213,10 @@ export async function collectSubagents({ service, query, logger, session, config
     latest.delete(item.id)
   }
   // Never interrupt a worker first seen after the checkpoint was written.
-  const added = [...latest.values()]
+  const added = [...latest.values()].filter(item => !successors?.has(item.id))
+  if (join && (running.length || initial.some(item => item.latestActivity === 'running') || added.some(item => item.activity === 'running'))) {
+    throw new Error('Subagent work restarted during handoff. Retry after settlement.')
+  }
   await snapshot(added)
   for (const item of added) item.added = true
   report.index = [...initial, ...added].filter(item => item.unfinished)

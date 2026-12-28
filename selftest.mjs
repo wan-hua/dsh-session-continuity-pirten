@@ -154,7 +154,7 @@ let subagentAvailable = true
 let subagentReadFails = false
 const subagents = {
   async listDescendants(rootSessionId) {
-    assert.equal(rootSessionId, 'old-session-1')
+    if (rootSessionId !== session.id) return []
     return [
       { id: 'child-running', createdAt: 1, mode: 'continuable', label: 'builder', kind: 'child', hasChildren: true, parentId: 'old-session-1', depth: 1, activity: 'running' },
       { id: 'child-done', createdAt: 2, mode: 'continuable', label: 'scribe', kind: 'child', hasChildren: false, parentId: 'old-session-1', depth: 1, activity: 'inactive' },

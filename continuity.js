@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 // Bind the compact record to the actual queued text. Editing an old Markdown
 // file or editing a queued message must not silently change inherited facts.
@@ -89,7 +90,7 @@ export function buildContinuity({ session, events, incoming, args, projections }
     rejected: [...new Set([...strings(prior?.rejected), ...strings(args.rejected)])],
     corrections,
     team: prior?.team,
-    timeline: prior?.timeline,
+    timeline: timeline?.trees?.length === 0 ? undefined : prior?.timeline,
   }
   if (!team?.failure && team?.tasks?.length) state.team = { source: session.id, tasks: portableTasks(team.tasks, true) }
   if (tree?.tasks?.length) state.timeline = { source: session.id, tasks: portableTasks(tree.tasks, false) }
@@ -97,7 +98,100 @@ export function buildContinuity({ session, events, incoming, args, projections }
   return { state, goal, upstream: prior && incoming.path, warnings: [...new Set(warnings)] }
 }
 
-export function continuityText(info, args, en) {
+// A control's outcome depends on the plan at the time of each change. Importing
+// a final snapshot cannot reproduce it, or attach new notes to retired tasks.
+function needsPlanReplay({ trees, annotations }) {
+  return annotations.some(({ target, control }) => {
+    if (control) return true
+    if (target.kind !== 'task') return false
+    const tree = trees.find(tree => tree.id === target.tree)
+    return tree?.tasks.some(task => task.id === target.task && task.status === 'retired')
+  })
+}
+
+async function replayPlan(events, session, annotations, append) {
+  if (!events) throw new Error('Timeline discussion history is unavailable')
+  const notes = new Set(annotations.map(note => note.id))
+  for (const { type, data, seq, ignorable } of events) {
+    if (ignorable !== true || data?.version !== 1 || (data.sessionId !== session.id && !(seq < session.inheritedEventCount))) continue
+    if (!/^plugin:timeline\/(?:tree|select|import|import-ready|remove|priority|annotation|delivery|reply)$/.test(type)) continue
+    if (type === 'plugin:timeline/annotation' && !notes.has(data.annotation?.id)) continue
+    if ((type === 'plugin:timeline/delivery' || type === 'plugin:timeline/reply') && !notes.has(data.id)) continue
+    // Do not restore old import wake-ups, queued input or model requests.
+    const { continuation, ...record } = data
+    await append(type, record)
+  }
+}
+
+// Timeline trims earlier reports against the new Session's creation time
+// before appending each next report. Even an old final report survives.
+function retainedView(view, createdAt) {
+  const cutoff = (createdAt ?? 0) - 7 * 24 * 60 * 60 * 1000
+  const reports = view.reports.filter(report => report.end >= cutoff || report === view.reports.at(-1))
+  if (reports.length === view.reports.length) return view
+  const ids = new Set(reports.map(report => report.id))
+  const annotations = view.annotations.filter(({ target }) => target.kind !== 'report' || ids.has(target.report))
+  return { ...view, reports, annotations }
+}
+
+/** Seed only the native Timeline projection, before the first queued prompt. */
+export async function transferTimeline({ timeline, session, sessionController, targetId, events }) {
+  if (!timeline) return false
+  const source = timeline.stateOf(session).view
+  if (!source.trees.length && !source.reports.length && !source.error) return false
+  const resolved = await sessionController.resolveAgent(targetId)
+  const agent = resolved?.agent ?? resolved
+  const target = agent?.session
+  if (!target || target.id !== targetId || target.id === session.id) throw new Error(`Cannot resolve fresh Timeline target ${targetId}`)
+
+  async function copy(signal) {
+    const initial = timeline.stateOf(target)
+    if (initial.hasTurn || initial.view.trees.length || initial.view.reports.length || initial.preparedImport) {
+      throw new Error('Timeline target is not empty')
+    }
+    const append = (type, data) => {
+      signal?.throwIfAborted()
+      return timeline.append(target, type, { version: 1, ...data, sessionId: targetId })
+    }
+    const copyReports = async (view, previous) => {
+      const seen = new Map(previous?.reports.map(report => [report.id, report]))
+      for (const report of view.reports) {
+        if (!isDeepStrictEqual(seen.get(report.id), report)) await append('plugin:timeline/report', { report })
+      }
+      if (view.error && view.error !== timeline.stateOf(target).view.error) {
+        await append('plugin:timeline/failure', { id: randomUUID(), message: view.error })
+      }
+    }
+    const readSource = () => retainedView(timeline.stateOf(session).view, target.header?.createdAt)
+    const view = readSource()
+    await copyReports(view)
+    if (needsPlanReplay(view)) {
+      await replayPlan(events, session, view.annotations, append)
+    } else {
+      // Timeline's edit/import changes IDs and pauses work; tree writes append
+      // history. The validated native import record preserves both verbatim.
+      for (const tree of view.trees) {
+        await append('plugin:timeline/import', { callId: randomUUID(), tree, annotations: [] })
+      }
+      if (view.activeTreeId && view.activeTreeId !== view.trees.at(-1)?.id) {
+        await append('plugin:timeline/select', { callId: randomUUID(), treeId: view.activeTreeId })
+      }
+      for (const note of view.annotations) {
+        await append('plugin:timeline/annotation', { annotation: { ...note, reply: null } })
+        if (note.reply) await append('plugin:timeline/reply', { id: note.id, ...note.reply })
+      }
+    }
+    // A background report can finish during the target's durability barriers.
+    const latest = readSource()
+    if (latest.reports !== view.reports || latest.error !== view.error) await copyReports(latest, view)
+    signal?.throwIfAborted()
+    if (!isDeepStrictEqual(timeline.stateOf(target).view, readSource())) throw new Error('Timeline transfer verification failed')
+    return view.trees.length > 0
+  }
+  return agent.runMaintenance ? agent.runMaintenance(copy) : copy()
+}
+
+export function continuityText(info, args, en, timelineCopied = false) {
   const { state, goal, upstream, warnings } = info
   const lines = []
   if (upstream) lines.push(`${en ? 'Upstream' : '上游文档'}: ${upstream}`)
@@ -110,7 +204,7 @@ export function continuityText(info, args, en) {
     if (!args.decisions.includes(text)) lines.push(`${en ? 'Active constraint' : '有效约束'}: ${text}`)
   }
   for (const text of state.rejected) lines.push(`${en ? 'Rejected and why' : '已否决及原因'}: ${text}`)
-  for (const key of ['team', 'timeline']) {
+  for (const key of timelineCopied ? ['team'] : ['team', 'timeline']) {
     const snapshot = state[key]
     if (snapshot) lines.push(`${key} (${snapshot.source}): ${JSON.stringify(snapshot.tasks)}`)
   }

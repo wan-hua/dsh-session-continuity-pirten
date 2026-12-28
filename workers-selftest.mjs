@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { collectSubagents, subagentIndexText } from './workers.js'
+import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, workerResults, workerResultText } from './workers.js'
 
 const config = { language: 'zh', subagents: 'interrupt', subagentMaxItems: 2, subagentChars: 900 }
 const session = { id: 'root' }
@@ -129,4 +129,39 @@ assert.equal(diagnostic.total, 0)
 assert.match(subagentIndexText(diagnostic, config), /branch/)
 assert.equal((await collectSubagents({ ...options, service: { listDescendants: () => null } })).available, false)
 assert.equal((await collectSubagents({ ...options, config: { ...config, subagents: 'off' }, service: { listDescendants: noInterrupt } })).available, false)
+
+// The child sent its only result explicitly, and the subsequent settlement
+// notice was consumed by a rejected pre-step. A sibling failed after partial work.
+const join = { from: 10, running: new Set(), messages: new Map(), results: new Map(), ended: new Map() }
+const message = (id, senderSessionId, text, stopReason) => ({ id, role: 'user',
+  source: { kind: stopReason ? 'subagent-settled' : 'agent-message', senderSessionId, stopReason },
+  content: [{ type: 'text', text }, { type: 'reasoning', text: 'private reasoning' }] })
+const relay = message('1', 'live', 'verified result ' + 'x'.repeat(990) + ' full evidence')
+const notice = message('2', 'live', 'sent separately', 'completed')
+captureWorkerMessages(join, [relay])
+join.ended.set('nested', { stopReason: 'error', lastAssistantMessage: [ { type: 'text', text: 'partial changes' } ] })
+workerResults(join, [
+  { seq: 9, type: 'user/message', data: message('0', 'before', 'stale') },
+  { seq: 10, type: 'agent/inbox/spliced', data: { inserted: [relay, notice, message('3', 'replaced', 'obsolete', 'completed')] } },
+  { seq: 11, type: 'user/message', data: relay },
+], new Map([['replaced', {}]]))
+const final = workerResultText(join.results, config, true)
+assert.equal(final.match(/verified result/g).length, 1)
+assert.match(final, /full evidence/)
+assert.match(final, /nested \(error\):\s+> partial changes/)
+assert.doesNotMatch(final, /private reasoning|stale|obsolete/)
+assert.doesNotMatch(workerResultText(join.results, config), /full evidence/)
+const joined = await collectSubagents({ ...options, join, service: {
+  listDescendants: () => [child('live', 'inactive'), child('nested', 'inactive', 'live')], interrupt: noInterrupt,
+} })
+assert.deepEqual(joined.index.map(i => i.id), ['nested'])
+let running = true
+const legacy = { listDescendants: () => [child('legacy', running ? 'running' : 'inactive')], interrupt: noInterrupt }
+const barrier = { agent, join, service: legacy, pending: () => [], signal: new AbortController().signal }
+await assert.rejects(joinTree(barrier), /Cannot confirm/)
+await joinTree({ ...barrier, agents: { get() { return { whenIdle() { running = false } } } } })
+assert.equal(running, false)
+assert.ok(join.running.has('legacy'))
+// Inline tools must return before their own driver can become idle.
+await joinTree({ ...barrier, agent: { session, status: 'running', whenIdle() { assert.fail('waiting for self') } } })
 console.log('workers-selftest: ok')
