@@ -354,6 +354,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
   const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
+  assert.match(patch, /^        sessionIdReuseEnabled: false$/m)
+  assert.match(patch, /^        sessionIdReuseThreshold: 20$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
       turnsWatch: 10, turnsSoft: 20, turnsUrgent: 30, stepsWatch: 250, stepsSoft: 500, stepsUrgent: 900,
@@ -428,7 +430,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     toggle(key, false)
     const { controls } = editSettings()
     for (const [name, input] of Object.entries(controls)) {
-      if (input.type !== 'number') continue
+      if (input.type !== 'number' || name === 'sessionIdReuseThreshold') continue
       const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.replace(/(Watch|Soft|Urgent)$/, '')
       assert.equal(input.disabled, key === group + 'Enabled', name)
       assert.equal(input.value, snapshot.value[name])
@@ -456,6 +458,45 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(editSettings().controls.contextSoft.value, 0.6)
   await editSettings().submit()
   assert.deepEqual(writes[3], [[{ op: 'set', path: ['contextEnabled'], value: true }], 9])
+
+  // Legacy profiles default to no reuse, independently of the pressure metrics.
+  snapshot = { ...snapshot, revision: 10, value: { ...snapshot.value, stepsEnabled: false } }
+  const reuse = editSettings().controls.sessionIdReuseEnabled
+  const threshold = () => editSettings().controls.sessionIdReuseThreshold
+  assert.match(JSON.stringify(editSettings().tree), /pi-ai.*DeepSeek 官方直连不复用/)
+  assert.equal(reuse.role, 'switch')
+  assert.equal(reuse.checked, false)
+  assert.equal(threshold().value, 20)
+  assert.equal(threshold().disabled, true)
+  toggle('sessionIdReuseEnabled', true)
+  assert.equal(threshold().disabled, false)
+  assert.equal(threshold().required, true)
+  assert.equal(threshold().min, 1)
+  assert.equal(threshold().step, 1)
+  for (const value of ['', 0, -1, 1.5]) {
+    threshold().onChange({ target: { value: String(value), valueAsNumber: value } })
+    assert.match(JSON.stringify(editSettings().tree), /复用步数阈值必须是正整数/)
+    await editSettings().submit()
+    assert.equal(writes.length, 4)
+  }
+  threshold().onChange({ target: { value: '8', valueAsNumber: 8 } })
+  toggle('sessionIdReuseEnabled', false)
+  assert.equal(threshold().value, 20)
+  await editSettings().submit()
+  assert.equal(writes.length, 4)
+  toggle('sessionIdReuseEnabled', true)
+  assert.equal(threshold().value, 8)
+  await editSettings().submit()
+  assert.deepEqual(writes[4], [[
+    { op: 'set', path: ['sessionIdReuseThreshold'], value: 8 },
+    { op: 'set', path: ['sessionIdReuseEnabled'], value: true },
+  ], 10])
+  snapshot = { ...snapshot, revision: 11, value: { ...snapshot.value, sessionIdReuseEnabled: true, sessionIdReuseThreshold: 8 } }
+  threshold().onChange({ target: { value: '12', valueAsNumber: 12 } })
+  toggle('sessionIdReuseEnabled', false)
+  assert.equal(threshold().value, 8)
+  await editSettings().submit()
+  assert.deepEqual(writes[5], [[{ op: 'set', path: ['sessionIdReuseEnabled'], value: false }], 11])
 }
 
 console.log('client selftest: ok')

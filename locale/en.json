@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session Handoff",
-    "description": "Automatic session handoff before long sessions degrade: migrates subagents and unfinished tasks, lets you pick or inherit the next model and preset, and adds /handoff, token-aware thresholds and searchable transcripts."
+    "description": "Hand off long sessions automatically or with /handoff. Keep unfinished tasks and subagent snapshots, choose or inherit the model and preset, and use token-aware thresholds, searchable transcripts and optional cache ID reuse for pi-ai."
   }
 }

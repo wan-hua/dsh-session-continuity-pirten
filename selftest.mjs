@@ -10,7 +10,9 @@ const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'ut
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 31)
+assert.equal(Object.keys(defaults).length, 33)
+assert.equal(defaults.sessionIdReuseEnabled, false)
+assert.equal(defaults.sessionIdReuseThreshold, 20)
 assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -20,10 +22,15 @@ if (Config === undefined) {
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
   for (const [key, value] of Object.entries({
     turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
+    sessionIdReuseEnabled: 'no', sessionIdReuseThreshold: 0,
     turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
+  for (const sessionIdReuseThreshold of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => Config({ sessionIdReuseThreshold }), { name: 'ValidationError' })
+  }
+  assert.equal(Config({ sessionIdReuseThreshold: 1 }).sessionIdReuseThreshold.get(), 1)
 }
 
 const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))

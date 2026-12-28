@@ -63,6 +63,11 @@ window.__ModuleLoader__.load({
         tokensLabel: '上下文 Token 数',
         coldCacheBoost: '缓存未命中时的增幅',
         cacheHint: '命中率越低，越早提示。设为 0 关闭，最大为 4。',
+        cacheGroup: '模型上下文缓存',
+        sessionIdReuseEnabled: '会话 ID 复用',
+        reuseHint: '仅支持兼容的 pi-ai 接口，DeepSeek 官方直连不复用。会话空闲且累计步数低于阈值时，工作区、目录、提供方和模型都相同的新会话可复用其上游缓存 ID。本地会话 ID 和历史不变。',
+        sessionIdReuseThreshold: '复用步数阈值',
+        badReuseThreshold: '复用步数阈值必须是正整数。',
         transcriptGroup: '会话转录',
         transcript: '另存可检索的转录',
         transcriptMaxChars: '转录字符上限',
@@ -92,7 +97,7 @@ window.__ModuleLoader__.load({
         saving: '正在保存…',
         saved: '已保存',
         unsaved: '有未保存的更改',
-        inactiveEdits: '已关闭的指标只保留原值。要保存修改，请先重新启用。',
+        inactiveEdits: '已关闭的选项只保留原值。要保存修改，请先重新启用。',
         subtitle: '长会话的健康检查',
         health: '健康',
         watch: '留意',
@@ -174,6 +179,11 @@ window.__ModuleLoader__.load({
         tokensLabel: 'Context tokens',
         coldCacheBoost: 'Cold cache boost',
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
+        cacheGroup: 'Model context cache',
+        sessionIdReuseEnabled: 'Reuse session IDs',
+        reuseHint: 'Compatible pi-ai APIs only, not direct DeepSeek connections. A new session can reuse the upstream cache ID of an idle session below the step threshold if the workspace, directory, provider and model match. Local IDs and histories stay separate.',
+        sessionIdReuseThreshold: 'Step threshold for reuse',
+        badReuseThreshold: 'The step threshold for reuse must be a positive integer.',
         transcriptGroup: 'Session transcript',
         transcript: 'Save a searchable transcript',
         transcriptMaxChars: 'Transcript character limit',
@@ -203,7 +213,7 @@ window.__ModuleLoader__.load({
         saving: 'Saving…',
         saved: 'Saved',
         unsaved: 'Unsaved changes',
-        inactiveEdits: 'Disabled metrics keep their saved values. Re-enable them to save edits.',
+        inactiveEdits: 'Disabled settings keep their saved values. Re-enable them to save edits.',
         title: 'Session handoff',
         subtitle: 'A health check for long conversations',
         health: 'Healthy',
@@ -279,7 +289,8 @@ window.__ModuleLoader__.load({
 
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
-      const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true, ...base.value }
+      const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true,
+        sessionIdReuseEnabled: false, sessionIdReuseThreshold: 20, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
       // Keep hidden drafts for re-enabling before save, but show and retain the saved numbers while off.
@@ -288,6 +299,7 @@ window.__ModuleLoader__.load({
         if (!values[toggle]) for (const [level] of levels) inactive.add(key + level)
       }
       if (!values.contextEnabled) inactive.add('coldCacheBoost')
+      if (!values.sessionIdReuseEnabled) inactive.add('sessionIdReuseThreshold')
       const entries = Object.entries(changes)
       const edits = entries.filter(([key]) => !inactive.has(key))
       const busy = status === 'saving'
@@ -303,7 +315,10 @@ window.__ModuleLoader__.load({
         const row = levels.map(([level]) => values[key + level])
         return row.every(Number.isFinite) && (row[0] > row[1] || row[1] > row[2])
       })
-      const error = conflict ? 'changedElsewhere' : !values.handoffDir.trim() ? 'badDir' : wrongOrder ? 'badOrder' : ''
+      const badReuseThreshold = values.sessionIdReuseEnabled &&
+        (!Number.isSafeInteger(values.sessionIdReuseThreshold) || values.sessionIdReuseThreshold < 1)
+      const error = conflict ? 'changedElsewhere' : !values.handoffDir.trim() ? 'badDir'
+        : wrongOrder ? 'badOrder' : badReuseThreshold ? 'badReuseThreshold' : ''
       const disabled = !current.writable || busy
       async function save(event) {
         event.preventDefault()
@@ -360,6 +375,9 @@ window.__ModuleLoader__.load({
                   levels.map(([level, label]) => h('td', { key: level }, number(key + level, 0,
                     key === 'context' ? 1 : undefined, key === 'context' ? 'any' : 1, `${t(metric)} · ${t(label)}`)))))))),
             row('coldCacheBoost', number('coldCacheBoost', 0, 4, 'any'), 'cacheHint')),
+          section('cacheGroup',
+            toggle('sessionIdReuseEnabled', 'reuseHint'),
+            row('sessionIdReuseThreshold', number('sessionIdReuseThreshold', 1))),
           section('transcriptGroup',
             toggle('transcript'),
             row('transcriptMaxChars', number('transcriptMaxChars', 10000, 2000000), 'lengthHint'),
