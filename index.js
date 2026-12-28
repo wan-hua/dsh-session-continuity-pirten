@@ -8,7 +8,7 @@
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
- *  4. can redact outgoing text and reuse idle sessions' cache IDs independently.
+ *  4. optionally fills short sessions at normal turn completion and redacts outgoing text.
  *
  * The Host half also wires the projection to the Client half (`client.js`), a
  * status strip in the composer dock that explains the current pressure and
@@ -21,7 +21,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { buildTranscriptMarkdown } from './transcript.js'
 import { collectSubagents, subagentIndexText } from './workers.js'
 import { isContinuation, buildContinuity, continuityText, handoffRequestId } from './continuity.js'
-import { installSessionIdReuse } from './session-id-reuse.js'
+import { installSessionFill, fillScope, isNaturalStop, MAX_FILL_STEPS } from './session-fill.js'
 import { installContentRedaction } from './content-redaction.js'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
@@ -54,8 +54,9 @@ const DEFAULTS = Object.freeze({
   contextTokensSoft: 100000,
   contextTokensUrgent: 160000,
   coldCacheBoost: 0.5,
-  sessionIdReuseEnabled: false,
-  sessionIdReuseThreshold: 20,
+  sessionFillEnabled: false,
+  sessionFillThreshold: 20,
+  sessionFillSubagents: false,
   contentRedactionEnabled: false,
   handoffDir: '.dsh/handoffs',
   language: 'zh',
@@ -113,8 +114,9 @@ async function loadConfigSchema() {
     contextTokensSoft: Schema.natural(),
     contextTokensUrgent: Schema.natural(),
     coldCacheBoost: Schema.number().min(0).max(4),
-    sessionIdReuseEnabled: Schema.boolean(),
-    sessionIdReuseThreshold: Schema.natural().min(1).max(Number.MAX_SAFE_INTEGER),
+    sessionFillEnabled: Schema.boolean(),
+    sessionFillThreshold: Schema.natural().min(1).max(MAX_FILL_STEPS),
+    sessionFillSubagents: Schema.boolean(),
     contentRedactionEnabled: Schema.boolean(),
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
     language: Schema.union(['zh', 'en']),
@@ -256,6 +258,8 @@ function normalizeConfig(raw) {
   const contextTokensSoft = Math.max(contextTokensWatch, finite(input.contextTokensSoft, DEFAULTS.contextTokensSoft))
   const contextTokensUrgent = Math.max(contextTokensSoft, finite(input.contextTokensUrgent, DEFAULTS.contextTokensUrgent))
   const coldCacheBoost = clamp(finite(input.coldCacheBoost, DEFAULTS.coldCacheBoost), 0, 4)
+  const target = input.sessionFillThreshold ?? DEFAULTS.sessionFillThreshold
+  const validTarget = Number.isSafeInteger(target) && target >= 1 && target <= MAX_FILL_STEPS
   const subagentMode = SUBAGENT_MODES.has(String(input.subagents ?? '').toLowerCase())
     ? String(input.subagents).toLowerCase()
     : DEFAULTS.subagents
@@ -276,9 +280,9 @@ function normalizeConfig(raw) {
     contextTokensSoft,
     contextTokensUrgent,
     coldCacheBoost,
-    sessionIdReuseEnabled: input.sessionIdReuseEnabled === true,
-    sessionIdReuseThreshold: Number.isSafeInteger(input.sessionIdReuseThreshold) && input.sessionIdReuseThreshold > 0
-      ? input.sessionIdReuseThreshold : DEFAULTS.sessionIdReuseThreshold,
+    sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
+    sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
+    sessionFillSubagents: input.sessionFillSubagents === true,
     contentRedactionEnabled: input.contentRedactionEnabled === true,
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
     language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
@@ -1602,54 +1606,6 @@ function readPressureState(handle, projections, session) {
   return undefined
 }
 
-// A loan changes the idle donor without appending a Session event. Keep those
-// IDs out of durable projections and send only the open panes' current records
-// over Connection's authenticated, owner-only exact Fetch route.
-function registerReuseFeed(connection, watchers, read) {
-  const unregister = connection.fetch.register({
-    path: '/api/session-handoff/reuse', methods: ['GET'], requestBody: 'buffered',
-    async fetch(request) {
-      const ids = new Set(new URL(request.url).searchParams.getAll('session').filter(Boolean))
-      if (!ids.size) return new Response(null, { status: 400 })
-      const { signal } = request
-      let stop, flush
-      let dirty = true
-      const body = new ReadableStream({
-        start(controller) {
-          function push(id) {
-            if (dirty || (id !== undefined && !ids.has(id))) return
-            // Dispatch updates both sides of a loan synchronously. Publish them together.
-            dirty = true
-            queueMicrotask(flush)
-          }
-          flush = () => {
-            if (!dirty || controller.desiredSize <= 0) return
-            dirty = false
-            const snapshot = Array.from(ids, key => [key, read(key) ?? null])
-            controller.enqueue(Buffer.from(`data: ${JSON.stringify(snapshot)}\n\n`))
-          }
-          stop = (close = true) => {
-            if (!watchers.delete(push)) return
-            signal.removeEventListener('abort', stop)
-            if (close) controller.close()
-          }
-          watchers.set(push, stop)
-          if (signal.aborted) return stop()
-          signal.addEventListener('abort', stop, { once: true })
-        },
-        // Initial snapshot, or the latest state when a slow reader catches up.
-        pull() { flush() },
-        cancel() { stop(false) },
-      })
-      return new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } })
-    },
-  })
-  return () => {
-    for (const stop of watchers.values()) stop()
-    return unregister()
-  }
-}
-
 /** Register the pressure projection. */
 function registerProjection(ctx, getConfig, getPresets, getModels) {
   const projections = serviceOf(ctx, 'sessionProjections')
@@ -1659,7 +1615,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 7,
+    stateVersion: 8,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1675,8 +1631,11 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           ratio: assessment.ratio,
           effectiveRatio: assessment.effectiveRatio,
           cacheHit: assessment.cacheHit,
-          reuseEnabled: config.sessionIdReuseEnabled,
-          reuseThreshold: config.sessionIdReuseThreshold,
+          fillEnabled: config.sessionFillEnabled,
+          fillThreshold: config.sessionFillThreshold,
+          fillSubagents: config.sessionFillSubagents,
+          fillStep: state.fillStep,
+          fillScope: state.fillScope,
           tokenCount: assessment.tokenCount,
           tokenLevel: assessment.tokenLevel,
           ratioLevel: assessment.ratioLevel,
@@ -1724,7 +1683,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
         }
       },
     },
-    init: (_header, inheritedEventCount = 0) => ({
+    init: (header, inheritedEventCount = 0) => ({
       turn: 0,
       step: 0,
       contextWindow: 0,
@@ -1732,8 +1691,11 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       lastCacheHit: 1,
       totalTokens: 0,
       inputTokens: 0,
-      // Subagent forks inherit parent steps; reuse is limited by their own work.
-      reuseStep: 0,
+      // Pressure includes inherited history; the minimum applies only to this session's work.
+      fillScope: fillScope(header),
+      fillStep: 0,
+      fillReady: false,
+      fillBlocked: false,
       inheritedEventCount: Number.isSafeInteger(inheritedEventCount) ? inheritedEventCount : 0,
       handoffPending: [],
       handoffSucceeded: false,
@@ -1746,16 +1708,15 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             ? { ...state, handoffPending: [], handoffSucceeded: false, newSessionId: null }
             : state
         case 'turn/start':
-          return { ...state, turn: Number(event.data?.turn) || state.turn }
+          return { ...state, turn: Number(event.data?.turn) || state.turn, fillReady: false, fillBlocked: false }
         case 'step/start':
           // event.data.step is the step index within one turn; the policy needs
           // the cumulative session step count, so count step/start events.
           return {
             ...state,
             step: state.step + 1,
-            ...(Number.isSafeInteger(event.seq) && event.seq >= state.inheritedEventCount
-              ? { reuseStep: state.reuseStep + 1 }
-              : {}),
+            fillReady: false,
+            fillStep: state.fillStep + (state.inheritedEventCount === 0 || event.seq >= state.inheritedEventCount ? 1 : 0),
           }
         case 'request/context':
           return {
@@ -1763,8 +1724,11 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             contextWindow: Number(event.data?.contextWindow) || state.contextWindow,
           }
         case 'assistant/message': {
+          // AgentLoop keeps max-tokens as the turn outcome even after later steering.
+          const fillBlocked = state.fillBlocked || !!event.data?.interrupted || event.data?.stream?.at(-1)?.chunk?.reason?.kind === 'max-tokens'
+          const fillReady = !fillBlocked && isNaturalStop(event.data)
           const usage = event.data?.usage
-          if (usage === undefined || usage === null) return state
+          if (usage === undefined || usage === null) return { ...state, fillReady, fillBlocked }
           const uncached = Number(usage.inputTokens) || 0
           const cacheRead = Number(usage.cacheReadTokens) || 0
           const cacheWrite = Number(usage.cacheWriteTokens) || 0
@@ -1773,6 +1737,8 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const total = Number(usage.totalTokens) || prompt + output
           return {
             ...state,
+            fillReady,
+            fillBlocked,
             lastInputTokens: prompt,
             lastCacheHit: prompt > 0 ? cacheRead / prompt : 1,
             totalTokens: state.totalTokens + total,
@@ -1789,11 +1755,13 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           }
         }
         case 'tool/result': {
+          const failed = event.data?.error !== undefined || event.data?.message?.isError === true
+          if (failed) state = { ...state, fillBlocked: true, fillReady: false }
           const callId = String(event.data?.message?.toolCallId ?? event.data?.callId ?? '')
           const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
           if (!pending.includes(callId)) return state
           const handoffPending = pending.filter((id) => id !== callId)
-          if (event.data?.error !== undefined) return { ...state, handoffPending }
+          if (failed) return { ...state, handoffPending }
           const newSessionId = event.data?.meta?.newSessionId
           return {
             ...state,
@@ -1908,19 +1876,11 @@ export async function apply(ctx, rawConfig) {
       }
     }
 
+    let fill
     if (typeof ctx.on === 'function') {
-      const watchers = new Map()
-      let reuse
-      install('session ID reuse', () => {
-        reuse = installSessionIdReuse(ctx, getConfig, getPressureState, id => {
-          for (const push of watchers.keys()) push(id)
-        })
-        return reuse
-      })
-      install('session ID status', () => {
-        const connection = serviceOf(ctx, 'connection')
-        if (!connection?.fetch?.register) return
-        return registerReuseFeed(connection, watchers, id => reuse?.get(id))
+      install('session fill', () => {
+        fill = installSessionFill(ctx, getConfig, getPressureState, session => inFlight.has(session.id))
+        return fill
       })
       install('content redaction', () => installContentRedaction(ctx, getConfig))
     }
@@ -1935,7 +1895,7 @@ export async function apply(ctx, rawConfig) {
       order: 4500,
       text: (context) => {
         const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
-        if (!session || isChildSession(session)) return ''
+        if (!session || isChildSession(session) || fill?.active(session)) return ''
         return pressureText(getPressureState(session), getConfig())
       },
     }))

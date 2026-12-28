@@ -66,8 +66,7 @@ globalThis.window = {
 }
 
 // Evaluate the module wrapper exactly as the page loader would.
-const copiedIds = []
-new Function('window', 'navigator', source)(globalThis.window, { clipboard: { writeText: id => copiedIds.push(id) } })
+new Function('window', source)(globalThis.window)
 
 if (loaded === undefined) throw new Error('client module did not call __ModuleLoader__.load')
 if (loaded.id !== 'dsh-handoff-session') throw new Error(`unexpected module id: ${loaded.id}`)
@@ -226,9 +225,9 @@ if (collapsedBar.props.style.color.includes('label-secondary')) {
   throw new Error('label must not fall back to the neutral secondary colour')
 }
 
-// Expanded popover (panel=handoff, sent=false, preset=ptc).
+// Expanded popover (open=true, sent=false, preset=ptc).
 let draft
-stateQueue.push('handoff', false, 'ptc', 'deepseek/deepseek-chat')
+stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
 const expanded = render({ inputActions: { setDraft: (value) => { draft = value }, submit() {} } })
 const expandedText = JSON.stringify(expanded)
 assert.match(expandedText, /续接指令入队/)
@@ -273,7 +272,7 @@ for (const input of [
   { phase: 'sending', draft: '', occurrences: [], attachmentIds: [] },
 ]) {
   let writes = 0
-  stateQueue.push('handoff')
+  stateQueue.push(true)
   const guarded = render({
     useInput: select => select(input),
     inputActions: { setDraft() { writes++ }, submit() { writes++ } },
@@ -284,14 +283,14 @@ for (const input of [
   action.props.onClick()
   assert.equal(writes, 0, 'blocked handoff must leave the editor and attachments untouched')
 }
-stateQueue.push('handoff')
+stateQueue.push(true)
 const unavailableInput = render({ useInput: undefined })
 assert.equal(findPrimary(unavailableInput).props.disabled, true, 'missing input state fails closed')
 assert.match(JSON.stringify(unavailableInput), /无法读取当前输入状态/)
 
 // Disabled rows keep their counts, without a threshold comparison or a progress bar.
 const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
-stateQueue.push('handoff')
+stateQueue.push(true)
 const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context') }) })
 assert.equal(findRing(mixed), undefined)
 const mixedText = JSON.stringify(mixed)
@@ -308,12 +307,12 @@ for (const [turn, level, message] of [
   [10, 'watch', /有指标达到留意阈值/],
   [30, 'urgent', /完成当前动作后尽快交接/],
 ]) {
-  stateQueue.push('handoff')
+  stateQueue.push(true)
   const metrics = off('steps', 'context').map(row => row.id === 'turns' ? { ...row, value: turn, level } : row)
   const panel = render({ useProjection: () => ({ ...view, turn, level, ratio: 0.01, metrics }) })
   assert.match(JSON.stringify(panel), message)
 }
-stateQueue.push('handoff')
+stateQueue.push(true)
 let submitted = false
 const manual = render({
   useProjection: () => ({ ...view, level: 'low', metrics: off('turns', 'steps', 'context') }),
@@ -331,7 +330,7 @@ assert.equal(submitted, true)
 const PROMPT_KEY = 'dsh-handoff-session.handoffPrompt'
 store.set(PROMPT_KEY, '自定义：等级 {level}，上下文 {pct}，第 {turn} 轮第 {step} 步')
 let customDraft
-stateQueue.push('handoff', false, '', '')
+stateQueue.push(true, false, '', '')
 const customExpanded = render({ inputActions: { setDraft: (value) => { customDraft = value }, submit() {} } })
 findPrimary(customExpanded).props.onClick()
 if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 建议交接，上下文 62%，第 21 轮第 520 步')) {
@@ -341,7 +340,7 @@ store.delete(PROMPT_KEY)
 
 // Without a saved edit the Host config wording is used, still with placeholders.
 let configDraft
-stateQueue.push('handoff', false, '', '')
+stateQueue.push(true, false, '', '')
 const configExpanded = render({
   useProjection: () => ({ ...view, handoffPrompt: 'CFG {pct} / {turn}' }),
   inputActions: { setDraft: (value) => { configDraft = value }, submit() {} },
@@ -352,7 +351,7 @@ if (typeof configDraft !== 'string' || !configDraft.startsWith('CFG 62% / 21')) 
 }
 
 // The editor renders a textarea, and Save writes the wording to this device.
-stateQueue.push('handoff', false, '', '', true, '保存我 {level}')
+stateQueue.push(true, false, '', '', true, '保存我 {level}')
 const editingRender = render({})
 const editingText = JSON.stringify(editingRender)
 if (!editingText.includes('dsh-handoff-prompt-input')) throw new Error('prompt editor missing textarea')
@@ -382,142 +381,37 @@ if (!JSON.stringify(succeeded).includes('dsh-handoff-root')) throw new Error('su
 const waiting = render({ useProjection: () => undefined })
 if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error('waiting render failed')
 
-// The cache ID is the dispatch result, not the local session, source session or handoff target.
+// Only this session's own steps contribute, even when the pressure step count includes inherited history.
 {
-  const cacheId = '87654321-1111-4444-8888-999999999999'
-  const borrowed = { status: 'reused', eligibility: 'eligible', eligibilityStep: 19, eligibilityThreshold: 20,
-    cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
-    model: 'test-model', api: 'openai-responses', at: Date.now() }
-  const entries = { byId: { source: {}, target: {} }, projectionsBySession: { source: { values: { title: '原会话' } } } }
-  const opened = []
-  ctx.uiWorkspace = { openSession: id => opened.push(id) }
-  let stream
-  window.EventSource = class {
-    constructor(url) { this.url = url; stream = this }
-    close() { this.closed = true }
-  }
-  const subscriptions = []
-  React.useSyncExternalStore = (subscribe, read) => {
-    subscriptions.push(subscribe(() => {}))
-    return read()
-  }
-  render({})
-  assert.equal(stream, undefined, 'disabled: no subscription')
-  const projected = { useProjection: () => ({ ...view, reuseEnabled: true }) }
-  const EventSource = window.EventSource
-  delete window.EventSource
-  assert.ok(findByText(render(projected), '资格未知'), 'no form or event stream')
-  ctx.configForms = { get: () => ({}) }
-  window.EventSource = class { constructor() { throw new Error('unavailable') } }
-  assert.ok(findByText(render(projected), '资格未知'), 'an unsupported stream cannot break the strip')
-  for (const off of subscriptions.splice(0)) off()
-  window.EventSource = EventSource
-  let savedThreshold = 20
-  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true, sessionIdReuseThreshold: savedThreshold } }), subscribe: () => () => {} }) }
-  assert.ok(findByText(render({ useProjection: () => ({ ...view, step: 0 }) }), '等待请求'))
-  assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test')
-  const first = stream
-  render({ sessionId: 'other' })
-  assert.ok(first.closed)
-  assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test&session=other')
-  React.useSyncExternalStore = (_, read) => read()
-  first.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
-  assert.ok(findByText(render({}), '资格未知'), 'ignore stale subscription')
-  function cacheView(reuse, _unused = null, allowed = true, panel = 'reuse') {
-    stream.onmessage({ data: JSON.stringify([['session-test', reuse]]) })
-    stateQueue.push(panel)
-    return render({
-      useProjection: () => ({ ...view, reuseThreshold: 19, handoffSucceeded: true, newSessionId: 'next' }),
-      useSessions: select => select(entries),
-      useSessionAccess: (_, action) => allowed && action === 'session/follow',
-    })
-  }
-  assert.doesNotMatch(collapsedText, /"aria-haspopup":"dialog"/)
-  const closed = cacheView(borrowed, null, true, '')
-  assert.ok(findByText(closed, '上次已借入'))
-  const collapsedReuse = findBar(closed)
-  assert.ok(collapsedReuse.props['aria-label'].includes('本会话步数 19 / 20'))
-  assert.ok(collapsedReuse.props.title.includes('本会话步数 19 / 20'))
-  assert.ok(findByText(closed, '87654321'))
-  assert.ok(findByText(closed, '打开新会话'))
-  assert.ok(!JSON.stringify(closed).includes(cacheId))
-  const details = cacheView(borrowed, { readTokens: 864, hitRate: 0.864 })
-  for (const text of ['当前出借资格', '可复用', '本会话步数', '19 / 20', '上次请求结果', '已复用',
-    '上游缓存 ID', cacheId, '本地会话 ID', 'session-test', '12 / 20', 'OpenAI Responses', 'test-model', '复用时间']) {
-    assert.ok(findByText(details, text), text)
-  }
-  assert.match(JSON.stringify(details), /低于阈值/)
-  assert.doesNotMatch(JSON.stringify(details), /cacheStats|cacheHit|缓存命中率|缓存读取|cache hit rate|cache reads|本会话缓存统计|Session cache usage/)
-  assert.equal(findPrimary(details), undefined)
-  await findByText(details, '复制').props.onClick()
-  assert.deepEqual(copiedIds, [cacheId])
-  findByText(details, '原会话 ↗').props.onClick()
-  const lent = cacheView({ status: 'lent', cacheId, targetId: 'target' })
-  assert.ok(findByText(lent, '原缓存 ID'))
-  assert.ok(findByText(lent, '已借出'))
-  assert.ok(findByText(lent, '本会话步数'))
-  findByText(lent, 'target ↗').props.onClick()
-  assert.deepEqual(opened, ['source', 'target'])
-  const denied = cacheView(borrowed, null, false)
-  assert.ok(findByText(denied, '会话不可用'))
-  assert.doesNotMatch(JSON.stringify(denied), /原会话/)
-  for (const [status, reason, label, explanation] of [
-    ['own', 'noMatch', '未复用', '没有符合条件'], ['own', 'notFirst', '未复用', '第一步'],
-    ['own', 'route', '未复用', '请求环境'], ['fresh', undefined, '新分配', '原 ID 已借出'],
-    ['unsupported', 'api', '不支持复用', '模型接口'], ['unsupported', 'session', '不支持复用', '同一子代理树'],
-    ['unsupported', 'host', '不支持复用', '宿主'], ['waiting', undefined, '等待请求', '首次模型请求'],
-    ['unknown', undefined, '资格未知', '无法判断'],
-  ]) {
-    const tree = cacheView({ status, reason, cacheId: status === 'fresh' ? cacheId : undefined })
-    assert.ok(findByText(tree, label))
-    assert.ok(JSON.stringify(tree).includes(explanation))
-  }
-  for (const [eligibility, label, explanation] of [
-    ['eligible', '可复用', '低于阈值'], ['busy', '运行中', '仍在运行'], ['limit', '已达阈值', '达到或超过'],
-    ['route', '环境不符', '环境与新会话不匹配'], ['unknown', '资格未知', '不会假定'],
-  ]) {
-    const tree = cacheView({ status: 'own', eligibility, eligibilityStep: eligibility === 'limit' ? 20 : 19, eligibilityThreshold: 20, reason: 'unknown' })
-    assert.ok(findByText(tree, label), label)
-    assert.ok(JSON.stringify(tree).includes(explanation), explanation)
-  }
-  const zero = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 520, eligibilityThreshold: 20,
-    reason: 'notFirst', at: Date.now() })
-  assert.ok(findByText(zero, '请求时间'))
-  assert.ok(findByText(zero, '520 / 20'))
-  assert.ok(findByText(zero, '本会话步数'))
-  assert.ok(findByText(zero, '上次未复用原因'))
-  assert.match(JSON.stringify(zero), /第一步/)
-  await findByText(zero, '复制').props.onClick()
-  assert.deepEqual(copiedIds, [cacheId, 'session-test'])
-  savedThreshold = 17
-  const fallbackThreshold = cacheView({ status: 'own', eligibility: 'eligible' })
-  assert.ok(findByText(fallbackThreshold, '更新中'), 'eligibility without its SSE step/threshold pair is not current')
-  assert.ok(findByText(fallbackThreshold, '— / —'), 'do not synthesize an eligibility pair from the form and view')
-  assert.equal(findByText(fallbackThreshold, '可复用'), undefined)
-  const thresholdFirst = cacheView({ status: 'own', eligibility: 'eligible', eligibilityStep: 19, eligibilityThreshold: 20 })
-  assert.ok(findByText(thresholdFirst, '更新中'), 'a new setting invalidates the previous eligibility snapshot')
-  assert.ok(findByText(thresholdFirst, '19 / 20'), 'updating state keeps the last confirmed pair together')
-  assert.equal(findByText(thresholdFirst, '可复用'), undefined)
-  const thresholdSettled = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
-  assert.ok(findByText(thresholdSettled, '已达阈值'))
-  assert.ok(findByText(thresholdSettled, '19 / 17'))
-  savedThreshold = 20
-  const eventFirst = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
-  assert.ok(findByText(eventFirst, '更新中'), 'an early eligibility event is not paired with an old setting')
-  assert.ok(findByText(eventFirst, '19 / 17'))
-  savedThreshold = 17
-  const eventSettled = cacheView({ status: 'own', eligibility: 'limit', eligibilityStep: 19, eligibilityThreshold: 17 })
-  assert.ok(findByText(eventSettled, '已达阈值'))
-  assert.ok(findByText(render({ sessionId: 'other' }), '资格未知'))
-  stream.onerror()
-  assert.ok(findByText(render({}), '资格未知'))
-  for (const off of subscriptions) off()
-  assert.ok(stream.closed)
-  stream.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
-  assert.ok(findByText(render({}), '资格未知'), 'a closed feed cannot restore a cleared ID')
-  delete window.EventSource
+  const progress = (overrides = {}) => render({ useProjection: () => ({ ...view, fillEnabled: true, fillScope: 'main',
+    fillThreshold: 20, fillStep: 1, fillSubagents: false, ...overrides }) })
+  assert.doesNotMatch(collapsedText, /会话填充/)
+  assert.doesNotMatch(JSON.stringify(progress({ fillEnabled: false })), /会话填充/)
+  assert.doesNotMatch(JSON.stringify(progress({ fillScope: null })), /会话填充/)
+  assert.doesNotMatch(JSON.stringify(progress({ fillScope: 'subagent' })), /会话填充/)
+  assert.ok(findByText(progress({ fillStep: 0 }), '会话填充 0 / 20'))
+  const child = progress({ fillScope: 'subagent', fillSubagents: true, handoffSucceeded: true, newSessionId: 'next' })
+  const label = findByText(child, '会话填充 1 / 20')
+  assert.notEqual(label.props.className, 'dsh-handoff-fill', 'the pressure bar uses absolute positioning')
+  assert.equal(label.props.role, 'progressbar')
+  assert.equal(label.props['aria-valuenow'], 1)
+  assert.equal(label.props['aria-valuemax'], 20)
+  assert.ok(findByText(child, '打开新会话'))
+  assert.ok(findByText(progress({ fillStep: undefined }), '会话填充 — / 20'))
+  const over = findByText(progress({ fillStep: 28 }), '会话填充 28 / 20')
+  assert.equal(over.props['aria-valuenow'], 20)
+  assert.equal(over.props['aria-valuetext'], '28 / 20')
+  assert.doesNotMatch(JSON.stringify(child), /填充中/)
+
+  // Saved changes should not wait for another session event to update the dock.
+  let saved = { status: 'ready', value: { sessionFillEnabled: true, sessionFillThreshold: 5, sessionFillSubagents: true } }
+  ctx.configForms = { get: () => ({ getSnapshot: () => saved }) }
+  assert.ok(findByText(progress({ fillEnabled: false, fillScope: 'subagent' }), '会话填充 1 / 5'))
+  saved = { status: 'ready', value: { sessionFillEnabled: false } }
+  assert.doesNotMatch(JSON.stringify(progress()), /会话填充/)
+  saved = { status: 'loading' }
+  assert.ok(findByText(progress(), '会话填充 1 / 20'))
   delete ctx.configForms
-  delete ctx.uiWorkspace
 }
 
 // The bundle form edits only changed fields and keeps the original revision.
@@ -525,8 +419,9 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
   const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
-  assert.match(patch, /^        sessionIdReuseEnabled: false$/m)
-  assert.match(patch, /^        sessionIdReuseThreshold: 20$/m)
+  assert.match(patch, /^        sessionFillEnabled: false$/m)
+  assert.match(patch, /^        sessionFillThreshold: 20$/m)
+  assert.match(patch, /^        sessionFillSubagents: false$/m)
   assert.match(patch, /^        contentRedactionEnabled: false$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
@@ -602,7 +497,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     toggle(key, false)
     const { controls } = editSettings()
     for (const [name, input] of Object.entries(controls)) {
-      if (input.type !== 'number' || name === 'sessionIdReuseThreshold') continue
+      if (input.type !== 'number' || name === 'sessionFillThreshold') continue
       const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.replace(/(Watch|Soft|Urgent)$/, '')
       assert.equal(input.disabled, key === group + 'Enabled', name)
       assert.equal(input.value, snapshot.value[name])
@@ -631,47 +526,62 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   await editSettings().submit()
   assert.deepEqual(writes[3], [[{ op: 'set', path: ['contextEnabled'], value: true }], 9])
 
-  // Legacy profiles default to no reuse, independently of the pressure metrics.
+  // Legacy profiles default to no billable fill, independently of the pressure metrics.
   snapshot = { ...snapshot, revision: 10, value: { ...snapshot.value, stepsEnabled: false } }
-  const reuse = editSettings().controls.sessionIdReuseEnabled
-  const threshold = () => editSettings().controls.sessionIdReuseThreshold
-  assert.match(JSON.stringify(editSettings().tree), /OpenAI Chat Completions、Responses、Codex、Azure OpenAI Responses 及兼容接口，不支持 DeepSeek 官方直连/)
-  assert.equal(reuse.role, 'switch')
-  assert.equal(reuse.checked, false)
+  const fill = editSettings().controls.sessionFillEnabled
+  const threshold = () => editSettings().controls.sessionFillThreshold
+  const children = () => editSettings().controls.sessionFillSubagents
+  assert.match(JSON.stringify(editSettings().tree), /会话填充.*跨轮累计.*额外请求模型.*Token.*费用.*随时停止.*每个子代理单独计步、单独产生费用/)
+  assert.equal(fill.role, 'switch')
+  assert.equal(fill.checked, false)
+  assert.equal(children().disabled, true)
+  assert.equal(children().checked, false)
   assert.equal(threshold().value, 20)
   assert.equal(threshold().disabled, true)
-  toggle('sessionIdReuseEnabled', true)
+  toggle('sessionFillEnabled', true)
+  assert.equal(children().disabled, false)
+  toggle('sessionFillSubagents', true)
   assert.equal(threshold().disabled, false)
   assert.equal(threshold().required, true)
   assert.equal(threshold().min, 1)
+  assert.equal(threshold().max, 100)
   assert.equal(threshold().step, 1)
-  for (const value of ['', 0, -1, 1.5]) {
+  for (const value of ['', 0, -1, 1.5, 101]) {
     threshold().onChange({ target: { value: String(value), valueAsNumber: value } })
-    assert.match(JSON.stringify(editSettings().tree), /复用步数阈值必须是正整数/)
+    assert.match(JSON.stringify(editSettings().tree), /会话最低步数必须是 1 到 100 之间的整数/)
     await editSettings().submit()
     assert.equal(writes.length, 4)
   }
+  for (const value of [1, 100]) {
+    threshold().onChange({ target: { value: String(value), valueAsNumber: value } })
+    assert.doesNotMatch(JSON.stringify(editSettings().tree), /会话最低步数必须/)
+  }
   threshold().onChange({ target: { value: '8', valueAsNumber: 8 } })
-  toggle('sessionIdReuseEnabled', false)
+  toggle('sessionFillEnabled', false)
   assert.equal(threshold().value, 20)
+  assert.equal(children().checked, false)
   await editSettings().submit()
   assert.equal(writes.length, 4)
-  toggle('sessionIdReuseEnabled', true)
+  toggle('sessionFillEnabled', true)
   assert.equal(threshold().value, 8)
+  assert.equal(children()['aria-checked'], true)
   await editSettings().submit()
   assert.deepEqual(writes[4], [[
-    { op: 'set', path: ['sessionIdReuseThreshold'], value: 8 },
-    { op: 'set', path: ['sessionIdReuseEnabled'], value: true },
+    { op: 'set', path: ['sessionFillSubagents'], value: true },
+    { op: 'set', path: ['sessionFillThreshold'], value: 8 },
+    { op: 'set', path: ['sessionFillEnabled'], value: true },
   ], 10])
-  snapshot = { ...snapshot, revision: 11, value: { ...snapshot.value, sessionIdReuseEnabled: true, sessionIdReuseThreshold: 8 } }
+  snapshot = { ...snapshot, revision: 11, value: { ...snapshot.value, sessionFillEnabled: true, sessionFillThreshold: 8, sessionFillSubagents: true } }
   threshold().onChange({ target: { value: '12', valueAsNumber: 12 } })
-  toggle('sessionIdReuseEnabled', false)
+  toggle('sessionFillEnabled', false)
   assert.equal(threshold().value, 8)
+  assert.equal(children().disabled, true)
+  assert.equal(children().checked, true)
   await editSettings().submit()
-  assert.deepEqual(writes[5], [[{ op: 'set', path: ['sessionIdReuseEnabled'], value: false }], 11])
+  assert.deepEqual(writes[5], [[{ op: 'set', path: ['sessionFillEnabled'], value: false }], 11])
 
-  // Redaction defaults off on old profiles and never changes cache settings.
-  snapshot = { ...snapshot, revision: 12, value: { ...snapshot.value, sessionIdReuseEnabled: false } }
+  // Redaction defaults off on old profiles and never changes fill settings.
+  snapshot = { ...snapshot, revision: 12, value: { ...snapshot.value, sessionFillEnabled: false } }
   const redaction = () => editSettings().controls.contentRedactionEnabled
   assert.equal(redaction().role, 'switch')
   assert.equal(redaction().checked, false)
@@ -681,7 +591,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(threshold().disabled, true)
   await editSettings().submit()
   assert.deepEqual(writes[6], [[{ op: 'set', path: ['contentRedactionEnabled'], value: true }], 12])
-  snapshot = { ...snapshot, revision: 13, value: { ...snapshot.value, contentRedactionEnabled: true, sessionIdReuseEnabled: true } }
+  snapshot = { ...snapshot, revision: 13, value: { ...snapshot.value, contentRedactionEnabled: true, sessionFillEnabled: true } }
   assert.equal(redaction().checked, true)
   toggle('contentRedactionEnabled', false)
   assert.equal(threshold().disabled, false)

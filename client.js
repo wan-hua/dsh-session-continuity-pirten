@@ -63,41 +63,16 @@ window.__ModuleLoader__.load({
         tokensLabel: '上下文 Token 数',
         coldCacheBoost: '缓存未命中时的增幅',
         cacheHint: '命中率越低，越早提示。设为 0 关闭，最大为 4。',
-        cacheGroup: '模型上下文缓存',
-        sessionIdReuseEnabled: '会话 ID 复用',
-        reuseHint: '支持 OpenAI Chat Completions、Responses、Codex、Azure OpenAI Responses 及兼容接口，不支持 DeepSeek 官方直连。工作区、目录、提供方、模型、接口和地址相同时，新会话首步可沿用低于步数阈值的空闲会话的缓存 ID。本地 ID 和历史不变。点击输入框下方的复用状态查看详情。',
-        reuse_reused: '已复用', reuse_own: '未复用', reuse_fresh: '新分配', reuse_lent: '已借出',
-        reuse_waiting: '等待请求', reuse_unsupported: '不支持复用', reuse_unknown: '暂无记录',
-        why_reused: '最近一次主请求使用了其他会话的缓存 ID。',
-        why_lent: '原缓存 ID 已借给其他会话，下次请求将重新确定缓存 ID。',
-        why_fresh: '原 ID 已借出，最近一次主请求使用了新分配的缓存 ID。',
-        why_waiting: '发起首次模型请求后，可在这里查看复用结果。',
-        why_noMatch: '没有符合条件的空闲短会话。',
-        why_notFirst: '仅在新会话的第一步尝试复用。',
-        why_route: '请求环境已变化，本次未使用借入的 ID。',
-        why_api: '当前模型接口不支持复用。',
-        why_session: '仅普通顶层会话或能确定根会话的本地子代理可参与复用；子代理仅在同一子代理树内互借。',
-        why_host: '当前版本的宿主不支持会话 ID 复用。',
-        why_unknown: '没有可核实的请求记录，暂时无法判断是否复用。',
-        eligibility_eligible: '当前空闲且步数低于阈值，可供匹配的新会话尝试复用（不保证复用成功）。',
-        eligibility_busy: '当前会话仍在运行或未空闲，不能作为可复用来源。',
-        eligibility_limit: '当前步数已达到或超过阈值，不能作为可复用来源。',
-        eligibility_route: '当前环境与新会话不匹配，不能作为可复用来源。',
-        eligibility_unknown: '当前资格无法确认；不会假定此会话可复用。',
-        currentEligibility: '当前出借资格', currentSteps: '本会话步数', reuseHistory: '上次请求结果', reuseHistoryReason: '上次未复用原因', reuseBorrowedIn: '上次已借入', reuseUnavailable: '资格未知',
-        reuse_eligible: '可复用', reuse_busy: '运行中', reuse_limit: '已达阈值', reuse_route: '环境不符',
-        reuse_updating: '更新中',
-        eligibility_updating: '复用资格正在同步，暂不判断当前是否可复用。',
+        fillGroup: '会话填充',
+        sessionFillEnabled: '收尾时补足步数',
+        fillHint: '本会话跨轮累计步数。正常收尾时若未达标，将继续当前轮次，不更改会话 ID。每补一步都会额外请求模型，增加等待时间、Token 用量和费用。可随时停止。',
+        sessionFillThreshold: '会话最低步数',
+        badFillThreshold: '会话最低步数必须是 1 到 100 之间的整数。',
+        sessionFillSubagents: '同时填充本地子代理',
+        fillSubagentsHint: '每个子代理单独计步、单独产生费用，不计入从父会话继承的步数。',
+        fillProgress: '本会话累计步数 / 最低步数',
         handoffInputBlocked: '请先发送或处理当前草稿、引用和附件；交接不会替换未发送的输入。',
         handoffInputUnavailable: '无法读取当前输入状态，交接已暂时禁用以保护草稿。',
-        upstreamId: '上游缓存 ID', previousId: '原缓存 ID', localId: '本地会话 ID',
-        copy: '复制', copied: '已复制', copyFailed: '复制失败，请手动选择 ID 复制。',
-        reuseSource: '来源会话', reuseTarget: '借给会话', sourceSteps: '来源步数 / 阈值',
-        relatedUnavailable: '会话不可用', relatedFailed: '暂时无法打开此会话。',
-        requestModel: '请求模型', requestApi: '接口类型',
-        reusedAt: '复用时间', lentAt: '借出时间', requestAt: '请求时间',
-        sessionIdReuseThreshold: '复用步数阈值',
-        badReuseThreshold: '复用步数阈值必须是正整数。',
         privacyGroup: '隐私保护',
         contentRedactionEnabled: '内容脱敏',
         redactionHint: '遮盖 pi-ai 外发消息、工具参数和结果文本中的常见密钥、凭据、邮箱、中国大陆手机号和身份证号。规则可能误报或漏报；不自动还原，工具调用可能失败。本地历史不变；未知适配器及 DeepSeek 官方直连不处理。',
@@ -212,41 +187,16 @@ window.__ModuleLoader__.load({
         tokensLabel: 'Context tokens',
         coldCacheBoost: 'Cold cache boost',
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
-        cacheGroup: 'Model context cache',
-        sessionIdReuseEnabled: 'Reuse session IDs',
-        reuseHint: 'Supports OpenAI Chat Completions, Responses, Codex, Azure OpenAI Responses and compatible APIs, not direct DeepSeek connections. A new session can reuse an idle session’s cache ID on its first step if the idle session is below the step limit and the workspace, directory, provider, model, API and endpoint match. Local IDs and histories stay separate. Click the status below the composer for details.',
-        reuse_reused: 'Reused', reuse_own: 'Not reused', reuse_fresh: 'New ID', reuse_lent: 'Lent out',
-        reuse_waiting: 'Awaiting request', reuse_unsupported: 'Unsupported', reuse_unknown: 'No record',
-        why_reused: 'The last main request used another session’s cache ID.',
-        why_lent: 'Another session borrowed the previous cache ID. The next request will determine which ID to use.',
-        why_fresh: 'The original ID was lent out. The last main request used a newly assigned cache ID.',
-        why_waiting: 'The result will appear after the first model request.',
-        why_noMatch: 'No eligible idle session was available.',
-        why_notFirst: 'Only the first step of a new session can borrow an ID.',
-        why_route: 'The request environment changed. This request did not use the borrowed ID.',
-        why_api: 'This model API does not support reuse.',
-        why_session: 'Reuse is limited to ordinary top-level sessions and local subagents with a determinable root; subagents can borrow only within the same subagent tree.',
-        why_host: 'This version of the host does not support session ID reuse.',
-        why_unknown: 'No request record is available to verify reuse.',
-        eligibility_eligible: 'Idle and below the step threshold: a matching new session may reuse this ID (not guaranteed).',
-        eligibility_busy: 'This session is running or not idle, so it cannot be a reuse source.',
-        eligibility_limit: 'The current step count has reached or exceeded the threshold, so it cannot be a reuse source.',
-        eligibility_route: 'The current environment does not match, so this session cannot be a reuse source.',
-        eligibility_unknown: 'Eligibility cannot be confirmed; this session is not assumed reusable.',
-        currentEligibility: 'Current lending eligibility', currentSteps: 'This session steps', reuseHistory: 'Last request', reuseHistoryReason: 'Reason not reused last time', reuseBorrowedIn: 'Borrowed last time', reuseUnavailable: 'Eligibility unknown',
-        reuse_eligible: 'Reusable', reuse_busy: 'Running', reuse_limit: 'At step limit', reuse_route: 'Environment mismatch',
-        reuse_updating: 'Updating',
-        eligibility_updating: 'Reuse eligibility is syncing; current eligibility is not yet confirmed.',
+        fillGroup: 'Session fill',
+        sessionFillEnabled: 'Fill missing steps at the end of a turn',
+        fillHint: 'Steps count across turns in this session. If the model finishes normally below the target, the current turn continues without changing the session ID. Each extra step makes another model request and adds time, tokens and cost. You can stop at any time.',
+        sessionFillThreshold: 'Minimum steps per session',
+        badFillThreshold: 'Minimum steps must be an integer from 1 to 100.',
+        sessionFillSubagents: 'Include local subagents',
+        fillSubagentsHint: 'Each subagent counts its own steps and incurs separate costs. Steps inherited from the parent do not count.',
+        fillProgress: 'Steps in this session / minimum steps',
         handoffInputBlocked: 'Send or handle the current draft, references, and attachments first. Handoff will not replace unsent input.',
         handoffInputUnavailable: 'Current input state is unavailable. Handoff is disabled to protect your draft.',
-        upstreamId: 'Upstream cache ID', previousId: 'Previous cache ID', localId: 'Local session ID',
-        copy: 'Copy', copied: 'Copied', copyFailed: 'Could not copy. Select the ID and copy it manually.',
-        reuseSource: 'Borrowed from', reuseTarget: 'Lent to', sourceSteps: 'Source steps / limit',
-        relatedUnavailable: 'Session unavailable', relatedFailed: 'Could not open this session.',
-        requestModel: 'Request model', requestApi: 'API',
-        reusedAt: 'Reused at', lentAt: 'Lent at', requestAt: 'Requested at',
-        sessionIdReuseThreshold: 'Step threshold for reuse',
-        badReuseThreshold: 'The step threshold for reuse must be a positive integer.',
         privacyGroup: 'Privacy',
         contentRedactionEnabled: 'Redact sensitive content',
         redactionHint: 'Mask common keys, credentials, emails, and mainland Chinese mobile and ID numbers in messages, tool arguments and results sent via the recognized pi-ai adapter. Rules may misidentify or miss data. Placeholders are not restored and may break tool calls. Local history stays unchanged; unknown adapters and direct DeepSeek requests are excluded.',
@@ -356,7 +306,7 @@ window.__ModuleLoader__.load({
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
       const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true,
-        sessionIdReuseEnabled: false, sessionIdReuseThreshold: 20, contentRedactionEnabled: false, ...base.value }
+        sessionFillEnabled: false, sessionFillThreshold: 20, sessionFillSubagents: false, contentRedactionEnabled: false, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
       // Keep hidden drafts for re-enabling before save, but show and retain the saved numbers while off.
@@ -365,7 +315,10 @@ window.__ModuleLoader__.load({
         if (!values[toggle]) for (const [level] of levels) inactive.add(key + level)
       }
       if (!values.contextEnabled) inactive.add('coldCacheBoost')
-      if (!values.sessionIdReuseEnabled) inactive.add('sessionIdReuseThreshold')
+      if (!values.sessionFillEnabled) {
+        inactive.add('sessionFillThreshold')
+        inactive.add('sessionFillSubagents')
+      }
       const entries = Object.entries(changes)
       const edits = entries.filter(([key]) => !inactive.has(key))
       const busy = status === 'saving'
@@ -381,10 +334,10 @@ window.__ModuleLoader__.load({
         const row = levels.map(([level]) => values[key + level])
         return row.every(Number.isFinite) && (row[0] > row[1] || row[1] > row[2])
       })
-      const badReuseThreshold = values.sessionIdReuseEnabled &&
-        (!Number.isSafeInteger(values.sessionIdReuseThreshold) || values.sessionIdReuseThreshold < 1)
+      const badFillThreshold = values.sessionFillEnabled &&
+        (!Number.isInteger(values.sessionFillThreshold) || values.sessionFillThreshold < 1 || values.sessionFillThreshold > 100)
       const error = conflict ? 'changedElsewhere' : !values.handoffDir.trim() ? 'badDir'
-        : wrongOrder ? 'badOrder' : badReuseThreshold ? 'badReuseThreshold' : ''
+        : wrongOrder ? 'badOrder' : badFillThreshold ? 'badFillThreshold' : ''
       const disabled = !current.writable || busy
       async function save(event) {
         event.preventDefault()
@@ -411,10 +364,13 @@ window.__ModuleLoader__.load({
       }, options.map(([value, label]) => h('option', { key: value, value }, label)))
       const row = (key, control, hint, stacked = false) => h('label', { className: stacked ? 'hs-row hs-stack' : 'hs-row' },
         h('span', null, t(key), hint && h('small', null, t(hint))), control)
-      const toggle = (key, hint) => row(key, h('input', {
-        name: key, type: 'checkbox', role: 'switch', checked: values[key], 'aria-checked': values[key],
-        onChange: e => change(key, e.target.checked),
-      }), hint)
+      const toggle = (key, hint) => {
+        const checked = inactive.has(key) ? saved[key] : values[key]
+        return row(key, h('input', {
+          name: key, type: 'checkbox', role: 'switch', checked, 'aria-checked': checked, disabled: inactive.has(key),
+          onChange: e => change(key, e.target.checked),
+        }), hint)
+      }
       const section = (key, ...children) => h('section', null, h('h3', null, t(key)), h('div', { className: 'hs-card' }, ...children))
       const draftMessage = edits.length < entries.length ? 'inactiveEdits' : 'unsaved'
       const message = !current.writable ? 'readOnly' : error || status || (draft ? draftMessage : '')
@@ -441,9 +397,10 @@ window.__ModuleLoader__.load({
                   levels.map(([level, label]) => h('td', { key: level }, number(key + level, 0,
                     key === 'context' ? 1 : undefined, key === 'context' ? 'any' : 1, `${t(metric)} · ${t(label)}`)))))))),
             row('coldCacheBoost', number('coldCacheBoost', 0, 4, 'any'), 'cacheHint')),
-          section('cacheGroup',
-            toggle('sessionIdReuseEnabled', 'reuseHint'),
-            row('sessionIdReuseThreshold', number('sessionIdReuseThreshold', 1))),
+          section('fillGroup',
+            toggle('sessionFillEnabled', 'fillHint'),
+            row('sessionFillThreshold', number('sessionFillThreshold', 1, 100)),
+            toggle('sessionFillSubagents', 'fillSubagentsHint')),
           section('privacyGroup', toggle('contentRedactionEnabled', 'redactionHint')),
           section('transcriptGroup',
             toggle('transcript'),
@@ -654,193 +611,24 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // Share one event stream across split panes. Reopening after a disconnect
-    // or a change of sessions always starts with a fresh snapshot.
-    function createReuseFeed() {
-      const listeners = new Map()
-      let source
-      let records = new Map()
-      function publish(next) {
-        records = next
-        for (const notify of listeners.keys()) notify()
-      }
-      function connect() {
-        source?.close()
-        source = undefined
-        const ids = new Set(listeners.values())
-        for (const id of records.keys()) if (!ids.has(id)) records.delete(id)
-        if (!ids.size || !window.EventSource) return
-        const query = new URLSearchParams()
-        for (const id of ids) query.append('session', id)
-        try {
-          source = new window.EventSource(`/api/session-handoff/reuse?${query}`)
-        } catch {
-          publish(new Map())
-          return
-        }
-        const stream = source
-        stream.onmessage = event => {
-          if (source === stream) publish(new Map(JSON.parse(event.data)))
-        }
-        stream.onerror = () => {
-          if (source === stream) publish(new Map())
-        }
-      }
-      return {
-        subscribe(id, notify) {
-          listeners.set(notify, id)
-          connect()
-          return () => { if (listeners.delete(notify)) connect() }
-        },
-        get: id => records.get(id),
-        dispose() { listeners.clear(); connect() },
-      }
-    }
-
-    function useReuseStatus({ sessionId, reuseFeed, form }, view) {
-      const saved = React.useSyncExternalStore(
+    function FillProgress({ form, view, t }) {
+      const snapshot = React.useSyncExternalStore(
         React.useCallback(notify => form?.subscribe?.(notify) ?? (() => {}), [form]),
-        () => {
-          const current = form?.getSnapshot?.()
-          return current?.status === 'ready' ? current.value?.sessionIdReuseEnabled : undefined
-        },
+        () => form?.getSnapshot?.(),
       )
-      const enabled = saved ?? view?.reuseEnabled
-      const savedThreshold = React.useSyncExternalStore(
-        React.useCallback(notify => form?.subscribe?.(notify) ?? (() => {}), [form]),
-        () => {
-          const current = form?.getSnapshot?.()
-          return current?.status === 'ready' ? current.value?.sessionIdReuseThreshold : undefined
-        },
-      )
-      const record = React.useSyncExternalStore(
-        React.useCallback(notify => enabled ? reuseFeed.subscribe(sessionId, notify) : () => {}, [enabled, sessionId, reuseFeed]),
-        () => reuseFeed.get(sessionId),
-      )
-      if (!enabled) return null
-      const snapshotComplete = Number.isSafeInteger(record?.eligibilityStep) && record.eligibilityStep >= 0
-        && Number.isSafeInteger(record?.eligibilityThreshold) && record.eligibilityThreshold > 0
-      // A verdict and the numbers behind it must come from one publication.
-      const incomplete = !snapshotComplete && ['eligible', 'busy', 'limit', 'route'].includes(record?.eligibility)
-      const updating = incomplete || (snapshotComplete && Number.isSafeInteger(savedThreshold) && record.eligibilityThreshold !== savedThreshold)
-      return {
-        ...(record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }),
-        eligibility: updating ? 'updating' : record?.eligibility,
-        stepNow: incomplete ? undefined : snapshotComplete ? record.eligibilityStep : view?.step,
-        thresholdNow: incomplete ? undefined : snapshotComplete ? record.eligibilityThreshold : savedThreshold ?? view?.reuseThreshold,
-      }
-    }
-
-    function IdRow({ label, id, t }) {
-      const [feedback, setFeedback] = React.useState('')
-      React.useEffect(() => {
-        if (feedback !== 'copied') return
-        const timer = setTimeout(() => setFeedback(''), 1600)
-        return () => clearTimeout(timer)
-      }, [feedback])
-      async function copy() {
-        try {
-          await navigator.clipboard.writeText(id)
-          setFeedback('copied')
-        } catch {
-          setFeedback('copyFailed')
-        }
-      }
-      const action = t(feedback === 'copied' ? 'copied' : 'copy')
-      return h('div', { className: 'dsh-reuse-id' },
-        h('div', { className: 'dsh-handoff-prompt-head' }, h('span', null, label),
-          h('button', { type: 'button', className: 'dsh-handoff-link', onClick: copy,
-            'aria-label': `${action} ${label}`, 'aria-live': 'polite' }, action)),
-        h('code', null, id),
-        feedback === 'copyFailed' && h('span', { role: 'alert' }, t(feedback)))
-    }
-
-    function RelatedSession({ id, useSessions, useSessionAccess, getUiWorkspace, t, close }) {
-      const allowed = useSessionAccess?.(id, 'session/follow')
-      const title = useSessions?.(list => allowed && list.byId[id] ? list.projectionsBySession[id]?.values.title || id : null)
-      const [error, setError] = React.useState(false)
-      if (!title) return t('relatedUnavailable')
-      const workspace = getUiWorkspace?.()
-      if (!workspace?.openSession) return title
-      function jump() {
-        try {
-          workspace.openSession(id)
-          close()
-        } catch {
-          setError(true)
-        }
-      }
-      return h('span', null,
-        h('button', { type: 'button', className: 'dsh-handoff-link', title: id, onClick: jump }, `${title} ↗`),
-        error && h('span', { role: 'alert' }, t('relatedFailed')))
-    }
-
-    const API_NAMES = {
-      'openai-completions': 'OpenAI Chat Completions', 'openai-responses': 'OpenAI Responses',
-      'openai-codex-responses': 'Codex Responses', 'azure-openai-responses': 'Azure OpenAI Responses',
-    }
-
-    function ReuseEntry({ reuse, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
-      const { status, cacheId, reason, sourceId, targetId, sourceSteps, threshold, thresholdNow, eligibility, api, model, at } = reuse
-      const pop = React.useRef(null)
-      React.useEffect(() => {
-        const node = pop.current
-        if (!node) return
-        // Other dock entries can leave less than one panel width to our left.
-        const fit = () => {
-          const edge = node.offsetParent?.getBoundingClientRect().right
-          if (edge != null) node.style.right = `${Math.min(0, edge - node.offsetWidth - 12)}px`
-        }
-        fit()
-        window.addEventListener('resize', fit)
-        return () => window.removeEventListener('resize', fit)
-      }, [expanded, status])
-      const lent = status === 'lent'
-      const related = lent ? targetId : sourceId
-      const label = t(`reuse_${status}`)
-      const current = ['eligible', 'busy', 'limit', 'route', 'updating'].includes(eligibility) ? eligibility
-        : ['lent', 'unsupported', 'waiting'].includes(status) ? status : 'unknown'
-      const currentLabel = current === 'unknown' ? t('reuseUnavailable') : t(`reuse_${current}`)
-      const color = current === 'eligible' ? LEVEL_COLOR.low : current === 'busy' || current === 'limit' || current === 'route' || status === 'fresh'
-        ? LEVEL_COLOR.watch : status === 'reused' ? LEVEL_COLOR.low : LEVEL_COLOR.manual
-      const stepValue = Number.isSafeInteger(reuse.stepNow) ? reuse.stepNow : '—'
-      const thresholdValue = Number.isInteger(thresholdNow) && thresholdNow > 0 ? thresholdNow : '—'
-      const stepSummary = `${t('currentSteps')} ${stepValue} / ${thresholdValue}`
-      const title = `${t('sessionIdReuseEnabled')} · ${currentLabel} · ${stepSummary}${cacheId ? ` · ${cacheId.slice(0, 8)}` : ''}`
-      const why = reason || (status === 'own' ? 'unknown' : status === 'unsupported' ? 'api' : status)
-      const row = (key, value) => h('div', { className: 'dsh-reuse-row' }, h('span', null, t(key)), h('span', null, value))
-      const close = () => { toggle(); trigger.current?.focus() }
-      return h('div', { className: 'dsh-reuse-entry' },
-        h('button', { type: 'button', className: 'dsh-handoff-bar dsh-reuse-trigger', ref: trigger,
-          style: { color }, 'aria-expanded': expanded, 'aria-haspopup': 'dialog', 'aria-label': title, title, onClick: toggle },
-          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', stroke: 'currentColor', fill: 'none',
-            strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': 'true' },
-            h('path', { d: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l2-2' })),
-          h('span', { className: 'dsh-handoff-title' }, currentLabel),
-          status === 'reused' && h('span', { className: 'dsh-reuse-steps' }, t('reuseBorrowedIn')),
-          h('span', { className: 'dsh-reuse-steps' }, `${stepValue} / ${thresholdValue}`),
-          cacheId && h('code', null, cacheId.slice(0, 8))),
-        expanded && h('div', { className: 'dsh-handoff-pop dsh-reuse-pop', ref: pop, role: 'dialog', 'aria-label': t('sessionIdReuseEnabled') },
-          h('div', { className: 'dsh-handoff-pop-head' },
-            h('strong', null, t('currentEligibility')),
-            h('button', { type: 'button', className: 'dsh-handoff-icon-button', autoFocus: true, 'aria-label': t('close'), onClick: close }, '×')),
-          h('div', { className: 'dsh-handoff-status-copy' },
-            h('strong', { style: { color } }, currentLabel),
-            h('p', null, current === 'updating' ? t('eligibility_updating') : ['eligible', 'busy', 'limit', 'route'].includes(current)
-              ? t(`eligibility_${current}`)
-              : eligibility === 'unknown' ? t('eligibility_unknown') : t(`why_${why}`))),
-          row('currentSteps', `${stepValue} / ${thresholdValue}`),
-          ['reused', 'own', 'fresh'].includes(status) && row('reuseHistory', label),
-          status === 'own' && reason && row('reuseHistoryReason', t(`why_${reason}`)),
-          cacheId && h(IdRow, { key: `cache:${cacheId}`, label: t(lent ? 'previousId' : 'upstreamId'), id: cacheId, t }),
-          h(IdRow, { key: sessionId, label: t('localId'), id: sessionId, t }),
-          related && row(lent ? 'reuseTarget' : 'reuseSource', h(RelatedSession, {
-            key: related, id: related, useSessions, useSessionAccess, getUiWorkspace, t, close })),
-          sourceSteps != null && threshold != null && row('sourceSteps', `${sourceSteps} / ${threshold}`),
-          model && row('requestModel', model),
-          api && row('requestApi', API_NAMES[api] || api),
-          at != null && row(lent ? 'lentAt' : status === 'reused' ? 'reusedAt' : 'requestAt', new Date(at).toLocaleString()),
-            ))
+      const saved = snapshot?.status === 'ready' ? snapshot.value : undefined
+      if (!(saved?.sessionFillEnabled ?? view.fillEnabled)) return null
+      if (view.fillScope !== 'main' && !(view.fillScope === 'subagent' && (saved?.sessionFillSubagents ?? view.fillSubagents))) return null
+      const target = saved?.sessionFillThreshold ?? view.fillThreshold
+      if (!Number.isInteger(target) || target < 1 || target > 100) return null
+      const step = view.fillStep
+      const known = Number.isSafeInteger(step) && step >= 0
+      const count = `${known ? step : '—'} / ${target}`
+      const title = `${t('fillProgress')}: ${count}`
+      return h('span', { className: 'dsh-handoff-fill-progress', title,
+        ...(known && { role: 'progressbar', 'aria-label': t('fillProgress'), 'aria-valuenow': Math.min(step, target),
+          'aria-valuemax': target, 'aria-valuetext': count, style: { '--fill-progress': `${Math.min(1, step / target) * 100}%` } }),
+      }, `${t('fillGroup')} ${count}`)
     }
 
     function HandoffStrip(props) {
@@ -849,10 +637,7 @@ window.__ModuleLoader__.load({
       const inputReady = props.useInput?.(state => state?.phase === 'plain' && state.draft === ''
         && Array.isArray(state.occurrences) && state.occurrences.length === 0
         && Array.isArray(state.attachmentIds) && state.attachmentIds.length === 0)
-      const reuse = useReuseStatus(props, view)
-      const [panel, setPanel] = React.useState('')
-      const open = panel === 'handoff'
-      const reuseTrigger = React.useRef(null)
+      const [open, setOpen] = React.useState(false)
       const [sent, setSent] = React.useState(false)
       const [preset, setPreset] = React.useState('')
       const [model, setModel] = React.useState('')
@@ -862,21 +647,19 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null)
 
       React.useEffect(() => {
-        if (!panel) return undefined
-        if (panel === 'reuse' && !reuseTrigger.current) { setPanel(''); return }
+        if (!open) return undefined
         const onKey = (event) => {
           if (event.key !== 'Escape') return
           // Escape inside the prompt editor cancels the edit only; the panel
           // stays open so a half-typed wording is not lost by accident.
-          if (panel === 'handoff' && editing === true) {
+          if (editing) {
             setEditing(false)
             return
           }
-          setPanel('')
-          if (panel === 'reuse') reuseTrigger.current?.focus()
+          setOpen(false)
         }
         const onDown = (event) => {
-          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setPanel('')
+          if (rootRef.current !== null && !rootRef.current.contains(event.target)) setOpen(false)
         }
         document.addEventListener('keydown', onKey)
         document.addEventListener('pointerdown', onDown)
@@ -884,7 +667,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
           document.removeEventListener('pointerdown', onDown)
         }
-      }, [editing, panel, Boolean(reuse)])
+      }, [editing, open])
 
       React.useEffect(() => {
         const id = view?.newSessionId
@@ -1004,7 +787,7 @@ window.__ModuleLoader__.load({
         inputActions.setDraft(prompt)
         inputActions.submit()
         setSent(true)
-        setPanel('')
+        setOpen(false)
       }, [activePrompt, canRequestHandoff, inputActions, level, model, models, preset, presets, ratio, step, t, turn])
 
       const openNewSession = React.useCallback(() => {
@@ -1021,14 +804,11 @@ window.__ModuleLoader__.load({
         }
       }, [getSessions, getUiWorkspace, view?.newSessionId])
 
-      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, trigger: reuseTrigger,
-        expanded: panel === 'reuse', toggle: () => setPanel(panel === 'reuse' ? '' : 'reuse') })
       if (view === undefined || view === null) {
         return h(
           'div',
           { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
           h('style', { key: 'dsh-handoff-styles' }, styles),
-          reuseEntry,
           h(
             'div',
             { className: 'dsh-handoff-bar dsh-handoff-bar-muted', title: t('noData') },
@@ -1042,7 +822,7 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
         h('style', { key: 'dsh-handoff-styles' }, styles),
-        reuseEntry,
+        h(FillProgress, { form: props.form, view, t }),
         open &&
           h(
             'div',
@@ -1067,7 +847,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'dsh-handoff-icon-button',
                   'aria-label': t('close'),
-                  onClick: () => setPanel(''),
+                  onClick: () => setOpen(false),
                 },
                 '×',
               ),
@@ -1209,7 +989,7 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   className: 'dsh-handoff-button dsh-handoff-button-secondary',
-                  onClick: () => setPanel(''),
+                  onClick: () => setOpen(false),
                 },
                 t('later'),
               ),
@@ -1246,7 +1026,7 @@ window.__ModuleLoader__.load({
               ? `${t('openNew')} · ${view.newSessionId}`
               : `${levelLabel(t, level)} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
             style: { color: accent },
-            onClick: canOpen ? openNewSession : () => setPanel(open ? '' : 'handoff'),
+            onClick: canOpen ? openNewSession : () => setOpen(!open),
           },
           !contextOff && (() => {
             const ringRadius = 5
@@ -1298,6 +1078,13 @@ window.__ModuleLoader__.load({
         min-height: 0;
         font-family: inherit;
         color: var(--dsw-alias-label-primary, #1a1a1a);
+      }
+      .dsh-handoff-fill-progress {
+        color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px;
+        margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap;
+      }
+      .dsh-handoff-fill-progress[role=progressbar] {
+        background: linear-gradient(to right, currentColor var(--fill-progress), var(--dsw-alias-bg-layer-2) 0) bottom / 100% 2px no-repeat;
       }
       .dsh-handoff-bar {
         display: inline-flex;
@@ -1584,34 +1371,6 @@ window.__ModuleLoader__.load({
         font-size: 10px;
         line-height: 1.5;
       }
-      .dsh-reuse-entry { display: inline-flex; margin-right: 4px; }
-      .dsh-reuse-trigger { gap: 4px; max-width: min(100%, 360px); flex-wrap: wrap; }
-      .dsh-reuse-trigger code { font: 11px/1.5 ui-monospace, monospace; }
-      .dsh-reuse-steps { color: var(--dsw-alias-label-secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
-      .dsh-reuse-trigger code::before { content: '· '; }
-      .dsh-reuse-trigger[aria-expanded=true] { background: var(--dsw-alias-bg-layer-2); }
-      .dsh-reuse-pop {
-        box-sizing: border-box; font-size: 12px; line-height: 1.5;
-        white-space: normal; overflow-wrap: anywhere; text-align: left;
-      }
-      .dsh-reuse-pop .dsh-handoff-pop-head { align-items: center; margin-bottom: 5px; font-size: 13px; }
-      .dsh-reuse-pop .dsh-handoff-link { max-width: 100%; font-size: 12px; min-height: 24px; white-space: normal; overflow-wrap: anywhere; }
-      .dsh-reuse-pop :focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
-      .dsh-reuse-pop [role=alert] { display: block; color: var(--dsw-alias-state-error-primary); }
-      .dsh-reuse-id {
-        padding: 5px 9px 8px; margin: 8px 0; border-radius: 8px;
-        background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary);
-      }
-      .dsh-reuse-id code { font: 12px/1.5 ui-monospace, monospace; color: var(--dsw-alias-label-primary); user-select: all; }
-      .dsh-reuse-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 4px 0; }
-      .dsh-reuse-row > :first-child { color: var(--dsw-alias-label-secondary); flex-shrink: 0; }
-      .dsh-reuse-row > :last-child { min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
-      @media (pointer: coarse) { .dsh-reuse-trigger { min-height: 28px; } }
-      @media (max-width: 560px) {
-        .dsh-reuse-trigger { flex-direction: column; justify-content: center; gap: 0; max-width: 120px; }
-        .dsh-reuse-trigger svg, .dsh-reuse-trigger code::before { display: none; }
-        .dsh-reuse-trigger code { line-height: 13px; }
-      }
     `
 
     return {
@@ -1620,8 +1379,6 @@ window.__ModuleLoader__.load({
       // strip from mounting.
       inject: ['slots'],
       apply(ctx) {
-        const reuseFeed = createReuseFeed()
-        ctx.effect(() => reuseFeed.dispose, 'session-handoff cache ID feed')
         const locale = serviceOf(ctx, 'locale')
         const translate = locale?.bind?.('session-handoff')
         const t = (key) => {
@@ -1672,7 +1429,6 @@ window.__ModuleLoader__.load({
                 h(HandoffStrip, {
                   ...props,
                   t,
-                  reuseFeed,
                   form: serviceOf(ctx, 'configForms')?.get?.('session-handoff'),
                   getUiWorkspace: () => serviceOf(ctx, 'uiWorkspace'),
                   getSessions: () => serviceOf(ctx, 'sessions'),

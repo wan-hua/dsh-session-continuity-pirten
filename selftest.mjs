@@ -4,16 +4,18 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { apply, Config } from './index.js'
+import { isNaturalStop } from './session-fill.js'
 
 // The shipped patch has one flat config of simple scalars; no YAML dependency.
 const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 34)
+assert.equal(Object.keys(defaults).length, 35)
 assert.equal(defaults.contentRedactionEnabled, false)
-assert.equal(defaults.sessionIdReuseEnabled, false)
-assert.equal(defaults.sessionIdReuseThreshold, 20)
+assert.equal(defaults.sessionFillEnabled, false)
+assert.equal(defaults.sessionFillThreshold, 20)
+assert.equal(defaults.sessionFillSubagents, false)
 assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -23,16 +25,19 @@ if (Config === undefined) {
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
   for (const [key, value] of Object.entries({
     turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
-    sessionIdReuseEnabled: 'no', sessionIdReuseThreshold: 0,
+    sessionFillEnabled: 'no', sessionFillThreshold: 0, sessionFillSubagents: 'no',
     contentRedactionEnabled: 'no',
     turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
-  for (const sessionIdReuseThreshold of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.throws(() => Config({ sessionIdReuseThreshold }), { name: 'ValidationError' })
+  for (const sessionFillThreshold of [-1, 1.5, 101]) {
+    assert.throws(() => Config({ sessionFillThreshold }), { name: 'ValidationError' })
   }
-  assert.equal(Config({ sessionIdReuseThreshold: 1 }).sessionIdReuseThreshold.get(), 1)
+  for (const sessionFillThreshold of [1, 100]) {
+    assert.equal(Config({ sessionFillThreshold }).sessionFillThreshold.get(), sessionFillThreshold)
+  }
+  assert.throws(() => Config({ sessionFillThreshold: '20' }), { name: 'ValidationError' }, 'numeric string threshold')
 }
 
 const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))
@@ -350,27 +355,78 @@ assert.equal(folded.contextWindow, 128000)
 assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
-assert.equal(projection.stateVersion, 7)
-const forkedState = [0, 1, 2, 3].reduce((current, seq) => projection.apply(current, {
+assert.equal(projection.stateVersion, 8)
+const naturalStop = {
+  interrupted: false,
+  stream: [{ chunk: { type: 'finish', reason: { kind: 'stop' } } }],
+  message: { content: [{ type: 'text', text: 'Done.' }] },
+}
+assert.equal(isNaturalStop(naturalStop), true, 'plain text stop is fill-eligible')
+assert.equal(isNaturalStop({ ...naturalStop, stream: [{ chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }] }), false, 'max-tokens is not natural')
+assert.equal(isNaturalStop({ ...naturalStop, message: { content: [{ type: 'tool-call', name: 'bash' }] } }), false, 'tool conclusion is not natural')
+assert.equal(projection.apply(folded, { type: 'assistant/message', data: naturalStop }).fillReady, true)
+assert.equal(projection.apply(folded, {
+  type: 'assistant/message',
+  data: { ...naturalStop, interrupted: true },
+}).fillReady, false)
+const truncatedTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
+const maxTokens = projection.apply(truncatedTurn, {
+  type: 'assistant/message',
+  data: { ...naturalStop, stream: [{ chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }] },
+})
+assert.equal(maxTokens.fillReady, false)
+assert.equal(maxTokens.fillBlocked, true, 'max-tokens blocks filling for the whole turn')
+const recoveredText = projection.apply(
+  projection.apply(maxTokens, { type: 'step/start', seq: 10, data: { turn: 2, step: 2 } }),
+  { type: 'assistant/message', data: naturalStop },
+)
+assert.equal(recoveredText.fillReady, false, 'later text cannot clear a same-turn truncation block')
+assert.equal(recoveredText.fillBlocked, true)
+const nextTurnText = projection.apply(
+  projection.apply(recoveredText, { type: 'turn/start', data: { turn: 3 } }),
+  { type: 'assistant/message', data: naturalStop },
+)
+assert.equal(nextTurnText.fillBlocked, false, 'a new turn clears the truncation block')
+assert.equal(nextTurnText.fillReady, true, 'a new turn can fill after a natural stop')
+const toolErrorTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
+const toolError = projection.apply(toolErrorTurn, {
+  type: 'tool/result',
+  data: { error: { name: 'tool-failed' }, message: { toolCallId: 'tool-error' } },
+})
+assert.equal(toolError.fillBlocked, true, 'a tool error blocks filling for the turn')
+assert.equal(projection.apply(toolError, { type: 'assistant/message', data: naturalStop }).fillReady, false, 'a later natural stop cannot fill after a tool error')
+const inheritedBoundary = [0, 1, 2].reduce((current, seq) => projection.apply(current, {
   type: 'step/start', seq, data: { turn: 1, step: seq + 1 },
-}), projection.init({ ...session.header, origin: 'subagent', isSeeded: true }, 3))
-assert.equal(forkedState.step, 4, 'pressure retains inherited steps')
-assert.equal(forkedState.reuseStep, 1, 'reuse counts only fork-owned steps')
+}), projection.init({ ...session.header, origin: 'subagent' }, 2))
+assert.equal(inheritedBoundary.step, 3, 'inherited steps still count toward pressure')
+assert.equal(inheritedBoundary.fillStep, 1, 'the first step at the inherited-event boundary is owned')
+assert.equal(projection.wire.view(inheritedBoundary).fillStep, 1)
+assert.equal(projection.wire.view(inheritedBoundary).fillScope, 'subagent')
 assert.ok(!Object.hasOwn(folded, 'cacheReadTokens'))
 assert.ok(!Object.hasOwn(folded, 'reportedPromptTokens'))
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
 {
   const initial = projection.wire.view(folded)
-  assert.equal(initial.reuseEnabled, false)
-  assert.equal(initial.reuseThreshold, 20)
+  assert.equal(initial.fillEnabled, false)
+  assert.equal(initial.fillThreshold, 20)
+  assert.equal(initial.fillSubagents, false)
+  assert.equal(initial.fillScope, 'main')
+  assert.equal(initial.fillStep, 3)
   assert.ok(!Object.hasOwn(initial, 'cacheStats'))
-  updateSettings({ sessionIdReuseEnabled: true, sessionIdReuseThreshold: 4, stepsEnabled: false })
+  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: '4' })
+  const stringThreshold = projection.wire.view(folded)
+  assert.equal(stringThreshold.fillEnabled, false, 'numeric strings do not enable filling')
+  assert.equal(stringThreshold.fillThreshold, 20, 'invalid string threshold falls back to the default')
+  updateSettings(defaults)
+  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: 4, sessionFillSubagents: true, stepsEnabled: false })
   const nextTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
   const nextStep = projection.apply(nextTurn, { type: 'step/start', data: { turn: 2, step: 1 } })
   const current = projection.wire.view(nextStep)
-  assert.equal(current.reuseEnabled, true)
+  assert.equal(current.fillEnabled, true)
+  assert.equal(current.fillSubagents, true)
   assert.equal(current.step, 4, 'step count spans turns even with pressure steps disabled')
-  assert.equal(current.reuseThreshold, 4)
+  assert.equal(current.fillStep, 4)
+  assert.equal(current.fillThreshold, 4)
   assert.equal(current.effectiveRatio, initial.effectiveRatio)
   updateSettings(defaults)
 }
