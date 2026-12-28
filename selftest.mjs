@@ -5,13 +5,17 @@ import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { apply, Config } from './index.js'
 import { isNaturalStop } from './session-fill.js'
+import { runHandoffLifecycleSelftest } from './handoff-lifecycle-selftest.mjs'
 
 // The shipped patch has one flat config of simple scalars; no YAML dependency.
 const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 35)
+assert.equal(defaults.turnsThreshold, 30)
+assert.equal(defaults.stepsThreshold, 900)
+assert.equal(defaults.contextThreshold, 0.85)
+assert.equal(defaults.contextTokensThreshold, 160000)
 assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionFillEnabled, false)
 assert.equal(defaults.sessionFillThreshold, 20)
@@ -22,12 +26,17 @@ if (Config === undefined) {
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
 } else {
   const fields = Config({})
-  assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.get()])), defaults)
+  const thresholds = ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold']
+  for (const key of thresholds) assert.equal(fields[key].get(), undefined, `${key} stays unset until runtime normalization`)
+  const configured = Config({ ...defaults })
+  assert.deepEqual(Object.fromEntries(Object.entries(configured).filter(([key]) => key in defaults).map(([key, field]) => [key, field.get()])), defaults)
+  assert.equal(Config({ turnsUrgent: 22 }).turnsThreshold.get(), undefined, 'legacy urgent does not populate the new explicit field')
+  assert.equal(Config({ turnsThreshold: 30, turnsUrgent: 22 }).turnsThreshold.get(), 30, 'explicit new threshold wins even when equal to the built-in default')
   for (const [key, value] of Object.entries({
     turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
     sessionFillEnabled: 'no', sessionFillThreshold: 0, sessionFillSubagents: 'no',
     contentRedactionEnabled: 'no',
-    turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
+    turnsThreshold: 0, stepsThreshold: 1.5, contextThreshold: 1.1, contextTokensThreshold: 0, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
@@ -46,11 +55,12 @@ const cleanup = []
 let projection
 let tool
 let command
-let volatileUpdate
+const eventHandlers = new Map()
+const volatileUpdates = []
+const toolGuards = []
 const selectedModels = new Map()
 let modelAtPrompt
 let pressureContext
-let policySection
 let concluded = false
 let createdRequest
 let promptedRequest
@@ -159,8 +169,16 @@ const subagents = {
 
 const ctx = {
   on(event, handler) {
-    if (event === 'loader/volatile-update') volatileUpdate = handler
-    return () => {}
+    const handlers = eventHandlers.get(event) ?? []
+    handlers.push(handler)
+    eventHandlers.set(event, handlers)
+    if (event === 'loader/volatile-update') volatileUpdates.push(handler)
+    return () => {
+      const index = handlers.indexOf(handler)
+      if (index !== -1) handlers.splice(index, 1)
+      const update = volatileUpdates.indexOf(handler)
+      if (update !== -1) volatileUpdates.splice(update, 1)
+    }
   },
   effect(setup) {
     const disposer = setup()
@@ -186,16 +204,13 @@ const ctx = {
     },
   },
   systemPrompt: {
-    section(section) {
-      policySection = section
-      return () => {}
-    },
     context(context) {
       pressureContext = context
       return () => {}
     },
   },
   tools: {
+    guard(handler) { toolGuards.push(handler); return () => {} },
     register(definition) {
       tool = definition
       return () => {}
@@ -318,25 +333,27 @@ const settings = { ...defaults }
 await apply(ctx, Object.fromEntries(Object.keys(settings).map(key => [key, { get: () => settings[key] }])))
 function updateSettings(changes) {
   Object.assign(settings, changes)
-  volatileUpdate(Object.keys(changes).map(key => [key]))
+  const paths = Object.keys(changes).map(key => [key])
+  for (const handler of [...volatileUpdates]) handler(paths)
 }
 assert.ok(projection, 'projection registered')
 assert.ok(tool, 'tool registered')
 assert.ok(command, 'handoff command registered')
 assert.equal(command.name, 'handoff')
-assert.ok(policySection, 'policy section registered')
 assert.ok(pressureContext, 'pressure context registered')
 assert.equal(tool.name, 'session_handoff')
 assert.deepEqual(tool.parameters.required, ['summary', 'nextPrompt'])
 assert.ok(tool.output.schema.properties.transcriptPath, 'output schema declares transcriptPath')
-assert.ok(tool.output.schema.required.includes('transcriptPath'), 'output schema requires transcriptPath')
+assert.deepEqual(tool.output.schema.required, ['status', 'message'], 'pending output has no target paths')
 assert.ok(tool.output.schema.properties.subagents, 'output schema declares subagents')
-assert.ok(tool.output.schema.required.includes('subagents'), 'output schema requires subagents')
+// Created/reused results keep their complete optional metadata; only a pending
+// result is constrained to the minimal status/message pair above.
 assert.deepEqual(tool.output.presentationMeta({}, { newSessionId: 'new-session-1', handoffPath: 'x', transcriptPath: 'y' }), {
   newSessionId: 'new-session-1',
   handoffPath: 'x',
   transcriptPath: 'y',
 })
+assert.deepEqual(tool.output.presentationMeta({}, { status: 'pending' }), { status: 'pending' })
 
 // Fold a few durable events through the projection.
 let folded = projection.init(session.header, 0)
@@ -355,7 +372,7 @@ assert.equal(folded.contextWindow, 128000)
 assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
-assert.equal(projection.stateVersion, 8)
+assert.equal(projection.stateVersion, 10)
 const naturalStop = {
   interrupted: false,
   stream: [{ chunk: { type: 'finish', reason: { kind: 'stop' } } }],
@@ -434,17 +451,33 @@ assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCac
 // A successful tool result flips the handoff flag; a failed one does not.
 folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'call-1' } })
 assert.deepEqual(folded.handoffPending, ['call-1'])
-folded = projection.apply(folded, { type: 'tool/result', data: { error: { name: 'x' }, message: { toolCallId: 'call-1' } } })
-assert.equal(folded.handoffSucceeded, false)
+  folded = projection.apply(folded, { type: 'tool/result', data: { error: { name: 'x' }, message: { toolCallId: 'call-1' } } })
+  assert.equal(folded.handoffSucceeded, false)
+  assert.equal(folded.handoffFailed, true)
+  assert.equal(projection.wire.view(folded).handoffParked, false)
 folded = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'call-2' } })
 folded = projection.apply(folded, { type: 'tool/result', data: { message: { toolCallId: 'call-2' }, meta: { newSessionId: 'new-session-1' } } })
-assert.equal(folded.handoffSucceeded, true)
-assert.equal(folded.newSessionId, 'new-session-1')
+  assert.equal(folded.handoffSucceeded, true)
+  assert.equal(folded.handoffFailed, false)
+  assert.equal(projection.wire.view(folded).handoffParked, true)
+  assert.equal(folded.newSessionId, 'new-session-1')
+  folded = projection.apply(folded, { type: 'user/message', data: {
+    id: 'handoff-pending', role: 'user', source: { kind: 'session-handoff', status: 'pending' },
+    content: [{ type: 'text', text: 'pending handoff' }],
+  } })
+  assert.deepEqual(folded.handoffPending, ['handoff-pending'])
+  assert.equal(folded.handoffSucceeded, false)
+  folded = projection.apply(folded, { type: 'user/message', data: {
+    id: 'handoff-pending', role: 'user', source: { kind: 'session-handoff', status: 'failed' },
+    content: [{ type: 'text', text: 'handoff failed' }],
+  } })
+  assert.equal(folded.handoffFailed, true)
+  assert.equal(projection.wire.view(folded).handoffParked, false)
 {
   const parent = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'open' } })
   assert.equal(projection.apply(parent, { type: 'session/end-seed', data: {} }), parent, 'ordinary restore is not a fork')
   const fork = projection.apply(parent, { type: 'session/end-seed', data: { inherited: true } })
-  assert.deepEqual(fork, { ...parent, handoffPending: [], handoffSucceeded: false, newSessionId: null })
+  assert.deepEqual(fork, { ...parent, handoffPending: [], handoffFailed: false, handoffSucceeded: false, newSessionId: null })
   assert.equal(projection.wire.view(fork).newSessionId, null)
   assert.equal(projection.apply(fork, { type: 'tool/result', data: { callId: 'open' } }), fork)
 }
@@ -452,7 +485,7 @@ assert.equal(folded.newSessionId, 'new-session-1')
 // DSH compares context text across steps and may read it twice before committing.
 const readPressure = () => pressureContext.text({ session })
 const pressure = readPressure()
-assert.match(pressure, /<session-pressure>\nlevel: recommended/)
+assert.equal(pressure, '', 'metrics below the single handoff threshold must not prompt')
 assert.equal(readPressure(), pressure)
 {
   const saved = { ...state }
@@ -462,13 +495,13 @@ assert.equal(readPressure(), pressure)
     const view = projection.wire.view(state)
     assert.equal(view.step, step)
     assert.equal(view.lastInputTokens, 10000 + step)
-    if (step < 500) assert.equal(readPressure(), '')
-    else if (step < 900) assert.equal(readPressure(), pressure)
-    else assert.match(readPressure(), /level: urgent/)
+    if (step < 900) assert.equal(readPressure(), '', `below threshold at step ${step}`)
+    else assert.match(readPressure(), /level: required/, `at threshold at step ${step}`)
   }
   const urgent = readPressure()
+  assert.equal(readPressure(), urgent, 'repeated reads at the same step are stable')
   state.step++
-  assert.equal(readPressure(), urgent)
+  assert.match(readPressure(), /reason: step 902 reached 900/, 'the reason tracks the current step')
   Object.assign(state, saved)
   assert.equal(readPressure(), pressure)
   for (const header of [{ origin: 'subagent' }, { parentSession: 'parent' }]) {
@@ -482,9 +515,6 @@ assert.equal(readPressure(), pressure)
   Object.assign(state, saved)
 }
 
-const policy = policySection.text()
-assert.match(policy, /session_handoff/)
-assert.match(policy, /recommended at turn 20/)
 
 // Adaptive thresholds: absolute token count and a cold-cache boost, not only a
 // window-relative percentage. A small ratio in a huge window still warns once
@@ -497,9 +527,7 @@ const tokenView = projection.wire.view({
   lastInputTokens: 120000,
   lastCacheHit: 1,
 })
-assert.equal(tokenView.tokenLevel, 'recommended')
-assert.equal(tokenView.ratioLevel, 'low')
-assert.equal(tokenView.level, 'recommended')
+assert.equal(tokenView.level, 'normal')
 assert.equal(tokenView.tokenCount, 120000)
 const coldView = projection.wire.view({
   ...folded,
@@ -510,13 +538,13 @@ const coldView = projection.wire.view({
   lastCacheHit: 0.1,
 })
 assert.ok(coldView.effectiveRatio > coldView.ratio, 'cold cache must boost the effective ratio')
-assert.equal(coldView.level, 'recommended')
+assert.equal(coldView.level, 'normal')
 const savedCache = { lastCacheHit: state.lastCacheHit, lastInputTokens: state.lastInputTokens }
 state.lastCacheHit = 0.1
 state.lastInputTokens = 60000
 assert.equal(readPressure(), pressure, 'cache and token changes within a level must not refresh context')
 
-// Only the selected metric is urgent; the other two still recommend a handoff.
+// Each enabled metric independently crosses its one handoff threshold.
 for (const [id, high, omitted] of [
   ['turns', { turn: 30 }, /\bturn(?:>=| )\d/],
   ['steps', { step: 900 }, /\bstep(?:>=| )\d/],
@@ -526,22 +554,20 @@ for (const [id, high, omitted] of [
   assert.equal(defaults[key], true, key)
   const sample = { ...state, ...high }
   const before = projection.wire.view(sample)
-  assert.equal(before.level, 'urgent', id)
+  assert.equal(before.level, 'required', id)
   updateSettings({ [key]: false })
   const view = projection.wire.view(sample)
-  assert.equal(view.level, 'recommended', id)
+  assert.equal(view.level, 'normal', id)
   assert.deepEqual(view.metrics, before.metrics.map(metric =>
-    metric.id === id ? { ...metric, enabled: false, level: 'low' } : metric))
+    metric.id === id || (id === 'context' && metric.id === 'contextTokens')
+      ? { ...metric, enabled: false, ...(id === 'context' && metric.id === 'context' ? { value: view.ratio } : {}) } : metric))
   if (id === 'context') {
-    assert.equal(view.ratioLevel, 'low')
-    assert.equal(view.tokenLevel, 'low')
     assert.equal(view.effectiveRatio, view.ratio)
     assert.equal(view.tokenCount, sample.lastInputTokens)
   }
   assert.equal(readPressure(), pressure)
-  assert.doesNotMatch(policySection.text(), omitted)
   updateSettings({ [key]: true })
-  assert.equal(projection.wire.view(sample).level, 'urgent', id)
+  assert.equal(projection.wire.view(sample).level, 'required', id)
 }
 if (savedCache.lastCacheHit === undefined) delete state.lastCacheHit
 else state.lastCacheHit = savedCache.lastCacheHit
@@ -846,7 +872,6 @@ workspaces.pop()
       },
     },
     systemPrompt: {
-      section() { return () => {} },
       context() { return () => {} },
     },
     tools: {
@@ -896,7 +921,6 @@ workspaces.pop()
       },
     },
     systemPrompt: {
-      section() { return () => {} },
       context(context) {
         legacyPressure = context
         return () => {}
@@ -911,8 +935,10 @@ workspaces.pop()
   await apply(legacy, { turnsUrgent: 22 })
   assert.ok(legacyPressure, 'legacy pressure context registered')
   const legacyText = legacyPressure.text({ agent: { session } })
-  assert.match(legacyText, /level: urgent/)
+  assert.match(legacyText, /level: required/)
   assert.ok(registryReads > 0, 'legacy registry stateOf was read')
+  await apply(legacy, { turnsUrgent: 22, turnsThreshold: 30 })
+  assert.equal(legacyPressure.text({ agent: { session } }), '', 'the current threshold takes precedence over migrated urgent config')
 }
 
 // A repeated handoff from the same task gets the next number, never a duplicate.
@@ -1023,23 +1049,26 @@ delete ctx.sessionController.selectModel
 
 // Existing callbacks must see edits without a new apply() or a Session event.
 {
-  assert.equal(projection.wire.view(state).level, 'recommended')
-  updateSettings({ turnsSoft: 25, stepsSoft: 700, handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
+  assert.equal(projection.wire.view(state).level, 'normal')
+  updateSettings({ turnsThreshold: 25, stepsThreshold: 700, handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
   const view = projection.wire.view(state)
-  assert.equal(view.level, 'watch')
+  assert.equal(view.level, 'normal')
   assert.equal(view.handoffPrompt, 'Continue at {step}')
   assert.equal(view.autoOpenNewSession, false)
-  assert.match(policySection.text(), /recommended at turn 25, step 700/)
   assert.equal(readPressure(), '')
 
-  updateSettings({ turnsSoft: 20, autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off', concludeTurn: false })
-  assert.equal(projection.wire.view(state).level, 'recommended')
-  assert.match(policySection.text(), /autoHandoff: false/)
+  updateSettings({ turnsThreshold: 20, autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off' })
+  assert.equal(projection.wire.view(state).level, 'required')
+  updateSettings({ autoHandoff: true })
+  const guard = toolGuards.at(-1)
+  assert.match(guard({ agent: { session }, name: 'bash' }), /Only session_handoff is allowed/, 'ordinary tools are blocked at threshold')
+  assert.equal(guard({ agent: { session }, name: 'session_handoff' }), undefined, 'the handoff tool remains allowed')
+  updateSettings({ autoHandoff: false })
   assert.equal(readPressure(), '')
   assert.match(command.input.hint, /instruction/)
   const manual = await tool.execute(
     { goal: 'Ship it', summary: 'manual handoff', remaining: ['test'], decisions: ['  '], nextPrompt: 'continue', forceNew: true },
-    { agent: { session }, signal: new AbortController().signal, concludeTurn: () => assert.fail('concludeTurn disabled') },
+    { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
   )
   assert.equal(dirname(manual.handoffPath), join(temp, 'custom'))
   assert.equal(manual.transcriptPath, null)
@@ -1076,7 +1105,6 @@ delete ctx.sessionController.selectModel
   assert.match(promptedRequest.content[0].text, /未列出/)
   assert.doesNotMatch(promptedRequest.content[0].text, /全部完成|转录已关闭/)
   updateSettings(defaults)
-  assert.equal(policySection.text(), policy)
   assert.equal(readPressure(), pressure)
   assert.match(command.input.hint, /续接指令/)
 }
@@ -1084,11 +1112,10 @@ delete ctx.sessionController.selectModel
 // Disabling all thresholds retains statistics and allows manual /handoff.
 updateSettings({ turnsEnabled: false, stepsEnabled: false, contextEnabled: false })
 const allOff = projection.wire.view(state)
-assert.equal(allOff.level, 'low')
-assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow])
-assert.ok(allOff.metrics.every(m => m.enabled === false && m.level === 'low'))
+assert.equal(allOff.level, 'normal')
+assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow, state.lastInputTokens])
+assert.ok(allOff.metrics.every(m => m.enabled === false))
 assert.equal(readPressure(), '')
-assert.doesNotMatch(policySection.text(), /recommended at/)
 const archives = []
 ctx.workspaceRegistry.archiveSession = async (...args) => { archives.push(args) }
 const session2 = {
@@ -1336,6 +1363,10 @@ for (const [rawInput, instruction, expected] of [
   assert.doesNotMatch(promptedRequest.content[0].text, /old-handle|直接推进|Please ship the handoff plugin/)
 }
 
-for (const dispose of cleanup.reverse()) dispose?.()
-await rm(temp, { recursive: true, force: true })
+try {
+  await runHandoffLifecycleSelftest({ tool, sessionController: ctx.sessionController, session, temp, eventHandlers, state, updateSettings, defaults })
+} finally {
+  for (const dispose of cleanup.reverse()) dispose?.()
+  await rm(temp, { recursive: true, force: true })
+}
 console.log('selftest: ok')

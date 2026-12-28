@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session Handoff",
-    "description": "Hand off sessions automatically or with /handoff. Keep task and subagent snapshots, select or inherit the model and preset, and search transcripts. Optional pi-ai text redaction and session filling. Filling adds model requests."
+    "description": "Hand off sessions automatically at a single configured threshold or with /handoff. Keep task and subagent snapshots, select or inherit the model and preset, and search transcripts. Threshold states are normal and required; reached thresholds force one finite wrap-up, followed by Host fallback handoff if needed. Failures stay required and expose recovery. After success, the Host parks the old session from new work while running; it does not physically destroy the session. Optional pi-ai text redaction and session filling. Filling adds model requests."
   }
 }

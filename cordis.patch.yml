@@ -2,25 +2,16 @@
     - id: session-handoff
       name: 'dsh-handoff-session'
       config:
-        # Disabled metrics keep their counters and thresholds but do not affect pressure.
+        # Disabled metrics keep their counters but do not affect handoff.
+        # Reaching any enabled threshold allows at most one wrap-up request;
+        # the Host falls back to handoff if the model does not hand off.
         turnsEnabled: true
-        turnsWatch: 10
-        turnsSoft: 20
-        turnsUrgent: 30
         stepsEnabled: true
-        stepsWatch: 250
-        stepsSoft: 500
-        stepsUrgent: 900
-        # One switch covers the context ratio, token count and cold-cache boost.
         contextEnabled: true
-        contextWatch: 0.40
-        contextSoft: 0.60
-        contextUrgent: 0.85
-        # Absolute token thresholds work alongside the ratio thresholds, so a
-        # large-window model still hands off before quality degrades.
-        contextTokensWatch: 48000
-        contextTokensSoft: 100000
-        contextTokensUrgent: 160000
+        turnsThreshold: 30
+        stepsThreshold: 900
+        contextThreshold: 0.85
+        contextTokensThreshold: 160000
         # Raise the effective context ratio when the prompt cache is cold.
         coldCacheBoost: 0.5
         # Each extra step makes a real model request. Never opt in from old cache settings.
@@ -37,14 +28,18 @@
         # built-in wording. Placeholders: {level} {pct} {turn} {step}.
         # The Client panel can also override this per device from its editor.
         handoffPrompt: ''
-        # End the old turn right after a successful handoff.
-        concludeTurn: true
         # Automatic handoff policy. false = never hand off by itself; only
         # manual /handoff or the panel's "现在交接" button triggers a handoff.
+        # A running handoff returns pending and creates/queues only after the
+        # old Agent is idle. Success parks the old Session as a gate, not a
+        # physical destroy; already-started non-cooperative side effects cannot
+        # be undone. A failure can be retried with /handoff.
         autoHandoff: true
-        # Let the Client half switch to the fresh Session automatically.
+        # Let the Client half switch to the fresh Session automatically
+        # (both session_handoff and /handoff update the success projection).
         autoOpenNewSession: true
-        # Archive the source Session once idle, without stopping any work.
+        # Archive the source Session once idle only if no explicit input is
+        # waiting. Explicit input stays in the old Inbox and is not forwarded.
         autoArchiveOldSession: true
         # Also export a searchable transcript sidecar next to the handoff doc.
         transcript: true

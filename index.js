@@ -4,7 +4,7 @@
  * It handles handoff and optional pi-ai request processing:
  *  1. folds each Session log into a small pressure projection (turn, step,
  *     context usage, token totals);
- *  2. notifies the model when pressure calls for a handoff;
+ *  2. enforces a single wrap-up step at the configured pressure limit;
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
@@ -35,24 +35,16 @@ const CONTINUATION_SUFFIX_RE = /(?:\s*[（(](?:续|continued)(?:\s*\d+)?[）)])\
 
 const DEFAULTS = Object.freeze({
   turnsEnabled: true,
-  turnsWatch: 10,
-  turnsSoft: 20,
-  turnsUrgent: 30,
   stepsEnabled: true,
-  stepsWatch: 250,
-  stepsSoft: 500,
-  stepsUrgent: 900,
   contextEnabled: true,
-  contextWatch: 0.4,
-  contextSoft: 0.6,
-  contextUrgent: 0.85,
+  turnsThreshold: 30,
+  stepsThreshold: 900,
+  contextThreshold: 0.85,
   // Absolute token thresholds let a large-window model (1M context) still hand
   // off before attention degrades, while a small-window model keeps its ratio
   // thresholds. A cold prompt cache (last request's cache hit below 1) tightens
   // the effective context ratio, because re-reading a cold prefix is expensive.
-  contextTokensWatch: 48000,
-  contextTokensSoft: 100000,
-  contextTokensUrgent: 160000,
+  contextTokensThreshold: 160000,
   coldCacheBoost: 0.5,
   sessionFillEnabled: false,
   sessionFillThreshold: 20,
@@ -64,9 +56,7 @@ const DEFAULTS = Object.freeze({
   // template is what the "hand off now" button puts into the composer; the
   // Client may override it per browser from its own editor.
   handoffPrompt: '',
-  concludeTurn: true,
-  // Automatic handoff policy: when false the model is told not to call
-  // session_handoff on its own; /handoff and the panel button still work.
+  // Manual requests remain available with threshold enforcement disabled.
   autoHandoff: true,
   autoOpenNewSession: true,
   autoArchiveOldSession: true,
@@ -99,20 +89,16 @@ async function loadConfigSchema() {
   const ratio = Schema.number().min(0).max(1)
   const fields = {
     turnsEnabled: Schema.boolean(),
-    turnsWatch: Schema.natural(),
-    turnsSoft: Schema.natural(),
-    turnsUrgent: Schema.natural(),
     stepsEnabled: Schema.boolean(),
-    stepsWatch: Schema.natural(),
-    stepsSoft: Schema.natural(),
-    stepsUrgent: Schema.natural(),
     contextEnabled: Schema.boolean(),
-    contextWatch: ratio,
-    contextSoft: ratio,
-    contextUrgent: ratio,
-    contextTokensWatch: Schema.natural(),
-    contextTokensSoft: Schema.natural(),
-    contextTokensUrgent: Schema.natural(),
+    turnsThreshold: Schema.natural().min(1),
+    stepsThreshold: Schema.natural().min(1),
+    contextThreshold: ratio.min(0.000001),
+    contextTokensThreshold: Schema.natural().min(1),
+    turnsUrgent: Schema.natural().hidden(),
+    stepsUrgent: Schema.natural().hidden(),
+    contextUrgent: ratio.hidden(),
+    contextTokensUrgent: Schema.natural().hidden(),
     coldCacheBoost: Schema.number().min(0).max(4),
     sessionFillEnabled: Schema.boolean(),
     sessionFillThreshold: Schema.natural().min(1).max(MAX_FILL_STEPS),
@@ -121,7 +107,6 @@ async function loadConfigSchema() {
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
     language: Schema.union(['zh', 'en']),
     handoffPrompt: Schema.string().max(HANDOFF_PROMPT_MAX).role('textarea'),
-    concludeTurn: Schema.boolean(),
     autoHandoff: Schema.boolean(),
     autoOpenNewSession: Schema.boolean(),
     autoArchiveOldSession: Schema.boolean(),
@@ -134,13 +119,15 @@ async function loadConfigSchema() {
     subagentMaxItems: Schema.natural().max(50),
     subagentChars: Schema.natural().min(200).max(8000),
   }
-  for (const key of Object.keys(fields)) fields[key] = fields[key].default(DEFAULTS[key]).volatile()
+  // A schema default would hide an old profile’s *Urgent value. Resolve these four at read time.
+  for (const [key, field] of Object.entries(fields)) {
+    const threshold = key.endsWith('Threshold') && key !== 'sessionFillThreshold'
+    fields[key] = (threshold ? field : field.default(DEFAULTS[key])).volatile()
+  }
   return Schema.object(fields)
 }
 
 export const Config = await loadConfigSchema()
-
-const LEVEL_RANK = { low: 0, watch: 1, recommended: 2, urgent: 3 }
 
 const LABELS = {
   zh: {
@@ -245,18 +232,16 @@ function normalizeConfig(raw) {
     const value = raw?.[key]
     input[key] = typeof value?.get === 'function' ? value.get() : value
   }
-  const turnsWatch = Math.max(0, finite(input.turnsWatch, DEFAULTS.turnsWatch))
-  const turnsSoft = Math.max(turnsWatch, finite(input.turnsSoft, DEFAULTS.turnsSoft))
-  const turnsUrgent = Math.max(turnsSoft, finite(input.turnsUrgent, DEFAULTS.turnsUrgent))
-  const stepsWatch = Math.max(0, finite(input.stepsWatch, DEFAULTS.stepsWatch))
-  const stepsSoft = Math.max(stepsWatch, finite(input.stepsSoft, DEFAULTS.stepsSoft))
-  const stepsUrgent = Math.max(stepsSoft, finite(input.stepsUrgent, DEFAULTS.stepsUrgent))
-  const contextWatch = clamp(finite(input.contextWatch, DEFAULTS.contextWatch), 0, 1)
-  const contextSoft = clamp(Math.max(contextWatch, finite(input.contextSoft, DEFAULTS.contextSoft)), 0, 1)
-  const contextUrgent = clamp(Math.max(contextSoft, finite(input.contextUrgent, DEFAULTS.contextUrgent)), 0, 1)
-  const contextTokensWatch = Math.max(0, finite(input.contextTokensWatch, DEFAULTS.contextTokensWatch))
-  const contextTokensSoft = Math.max(contextTokensWatch, finite(input.contextTokensSoft, DEFAULTS.contextTokensSoft))
-  const contextTokensUrgent = Math.max(contextTokensSoft, finite(input.contextTokensUrgent, DEFAULTS.contextTokensUrgent))
+  const threshold = (key, oldKey, integer = true) => {
+    const value = raw?.[oldKey]
+    const legacy = typeof value?.get === 'function' ? value.get() : value
+    const number = finite(input[key] ?? legacy, DEFAULTS[key])
+    return integer ? Math.max(1, Math.floor(number)) : clamp(number, 0, 1)
+  }
+  const turnsThreshold = threshold('turnsThreshold', 'turnsUrgent')
+  const stepsThreshold = threshold('stepsThreshold', 'stepsUrgent')
+  const contextThreshold = threshold('contextThreshold', 'contextUrgent', false)
+  const contextTokensThreshold = threshold('contextTokensThreshold', 'contextTokensUrgent')
   const coldCacheBoost = clamp(finite(input.coldCacheBoost, DEFAULTS.coldCacheBoost), 0, 4)
   const target = input.sessionFillThreshold ?? DEFAULTS.sessionFillThreshold
   const validTarget = Number.isSafeInteger(target) && target >= 1 && target <= MAX_FILL_STEPS
@@ -265,20 +250,12 @@ function normalizeConfig(raw) {
     : DEFAULTS.subagents
   return {
     turnsEnabled: input.turnsEnabled !== false,
-    turnsWatch,
-    turnsSoft,
-    turnsUrgent,
+    turnsThreshold,
     stepsEnabled: input.stepsEnabled !== false,
-    stepsWatch,
-    stepsSoft,
-    stepsUrgent,
+    stepsThreshold,
     contextEnabled: input.contextEnabled !== false,
-    contextWatch,
-    contextSoft,
-    contextUrgent,
-    contextTokensWatch,
-    contextTokensSoft,
-    contextTokensUrgent,
+    contextThreshold,
+    contextTokensThreshold,
     coldCacheBoost,
     sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
     sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
@@ -287,7 +264,6 @@ function normalizeConfig(raw) {
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
     language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
     handoffPrompt: typeof input.handoffPrompt === 'string' ? input.handoffPrompt.trim().slice(0, HANDOFF_PROMPT_MAX) : DEFAULTS.handoffPrompt,
-    concludeTurn: input.concludeTurn !== false,
     autoHandoff: input.autoHandoff !== false,
     autoOpenNewSession: input.autoOpenNewSession !== false,
     autoArchiveOldSession: input.autoArchiveOldSession !== false,
@@ -311,34 +287,21 @@ function formatTokens(value) {
   return String(Math.round(value))
 }
 
-/** The pressure level implied by one metric against its watch/soft/urgent thresholds. */
-function metricLevel(enabled, value, watch, soft, urgent) {
-  if (!enabled) return 'low'
-  if (value >= urgent) return 'urgent'
-  if (value >= soft) return 'recommended'
-  if (value >= watch) return 'watch'
-  return 'low'
-}
-
-/** Raise `level` to at least `candidate`; returns the winner. */
-function higherLevel(level, candidate) {
-  return LEVEL_RANK[candidate] > LEVEL_RANK[level] ? candidate : level
-}
-
 /** Compute the current handoff pressure from the folded Session state. */
 function assess(state, config) {
   const ratio = state.contextWindow > 0 && state.lastInputTokens > 0 ? state.lastInputTokens / state.contextWindow : 0
   const tokenCount = state.lastInputTokens > 0 ? state.lastInputTokens : 0
   const cacheHit = tokenCount > 0 ? clamp(Number(state.lastCacheHit ?? 1), 0, 1) : 1
-  const coldBoost = config.contextEnabled ? 1 + config.coldCacheBoost * (1 - cacheHit) : 1
-  const effectiveRatio = ratio * coldBoost
-  const turnLevel = metricLevel(config.turnsEnabled, state.turn, config.turnsWatch, config.turnsSoft, config.turnsUrgent)
-  const stepLevel = metricLevel(config.stepsEnabled, state.step, config.stepsWatch, config.stepsSoft, config.stepsUrgent)
-  const ratioLevel = metricLevel(config.contextEnabled, effectiveRatio, config.contextWatch, config.contextSoft, config.contextUrgent)
-  const tokenLevel = metricLevel(config.contextEnabled, tokenCount, config.contextTokensWatch, config.contextTokensSoft, config.contextTokensUrgent)
-  const contextLevel = higherLevel(ratioLevel, tokenLevel)
-  const level = [turnLevel, stepLevel, contextLevel].reduce(higherLevel, 'low')
-  return { level, ratio, effectiveRatio, cacheHit, tokenCount, turnLevel, stepLevel, contextLevel, ratioLevel, tokenLevel }
+  const coldBoost = 1 + config.coldCacheBoost * (1 - cacheHit)
+  const effectiveRatio = config.contextEnabled ? ratio * coldBoost : ratio
+  const metrics = [
+    { id: 'turns', enabled: config.turnsEnabled, value: state.turn, threshold: config.turnsThreshold, reason: `turn ${state.turn} reached ${config.turnsThreshold}` },
+    { id: 'steps', enabled: config.stepsEnabled, value: state.step, threshold: config.stepsThreshold, reason: `step ${state.step} reached ${config.stepsThreshold}` },
+    { id: 'context', enabled: config.contextEnabled, value: effectiveRatio, threshold: config.contextThreshold, reason: `context ${Math.round(effectiveRatio * 100)}% reached ${Math.round(config.contextThreshold * 100)}%` },
+    { id: 'contextTokens', enabled: config.contextEnabled, value: tokenCount, threshold: config.contextTokensThreshold, reason: `context ${formatTokens(tokenCount)} tokens reached ${formatTokens(config.contextTokensThreshold)}` },
+  ]
+  const triggered = metrics.filter(metric => metric.enabled && metric.value >= metric.threshold)
+  return { level: triggered.length ? 'required' : 'normal', reason: triggered.map(metric => metric.reason).join('; '), ratio, effectiveRatio, cacheHit, tokenCount, metrics }
 }
 
 function isChildSession({ header }) {
@@ -349,61 +312,24 @@ function hasPendingHandoff(state) {
   return Array.isArray(state.handoffPending) ? state.handoffPending.length > 0 : Boolean(state.handoffPending)
 }
 
-function thresholdPolicy(config) {
-  const limits = (stage) => {
-    const active = []
-    if (config.turnsEnabled) active.push(`turn ${config[`turns${stage}`]}`)
-    if (config.stepsEnabled) active.push(`step ${config[`steps${stage}`]}`)
-    if (config.contextEnabled) {
-      const percent = Math.round(config[`context${stage}`] * 100)
-      active.push(`context ${percent}% or ${formatTokens(config[`contextTokens${stage}`])} tokens`)
-    }
-    return active.join(', ')
+// Do not grant a general-purpose program just because it mentions the handoff tool.
+function handoffProgram(code) {
+  if (typeof code !== 'string') return false
+  const call = code.trim().match(/^(?:inspect\(\s*)?await\s+tools\.session_handoff\s*\(\s*(\{[\s\S]*\})\s*\)\s*\)?;?$/)
+  if (!call) return false
+  try {
+    JSON.parse(call[1])
+    return true
+  } catch {
+    return false
   }
-  const soft = limits('Soft')
-  const disabledReason = !config.autoHandoff ? 'autoHandoff: false' : !soft ? 'all pressure thresholds disabled' : ''
-  const cache = config.contextEnabled && config.coldCacheBoost > 0 ? '; a cold prompt cache tightens the effective context ratio' : ''
-  const thresholds = soft ? `recommended at ${soft}; urgent at ${limits('Urgent')}${cache}` : ''
-  return { thresholds, disabledReason }
 }
 
-// DSH appends a user message when any context text changes. Keep live counters in the panel.
-function pressureText(state, config) {
+function pressureText(state, config, limit) {
   if (!state || !config.autoHandoff || state.handoffSucceeded || hasPendingHandoff(state)) return ''
-  const { level } = assess(state, config)
-  if (level !== 'recommended' && level !== 'urgent') return ''
-  const action = level === 'urgent'
-    ? 'finish the current atomic action, then call session_handoff before starting anything new.'
-    : 'call session_handoff at the next durable checkpoint.'
-  return `<session-pressure>\nlevel: ${level}\nhandoff: ${level} — ${action}\n</session-pressure>`
-}
-
-/** Policy section rendered at prompt assembly, including after a live update. */
-function policyText(config) {
-  const { thresholds, disabledReason } = thresholdPolicy(config)
-  if (disabledReason) {
-    return `## Session longevity and handoff
-
-Automatic handoff is currently disabled by configuration (${disabledReason}). Do not call \`session_handoff\` on your own, even when the pressure level is \`recommended\` or \`urgent\`. Only call it when the user explicitly runs \`/handoff\` or asks you to hand off; the panel's “现在交接” button sends such a request.`
-  }
-  return `## Session longevity and handoff
-
-Only the latest runtime context applies. Without a \`<session-pressure>\` block there, do not hand off unless the user asks. Never repeat a pending or completed handoff.
-
-When the level is \`recommended\` or \`urgent\` AND the work is at a durable checkpoint, call \`session_handoff\` exactly once. A durable checkpoint means:
-- no file edit is half-applied and no long command is still running;
-- the test/build state is known and recorded;
-- the next unit of work can be stated without re-reading the whole conversation.
-
-Supply a compact, self-contained handoff: goal, state, completed work, ordered remaining steps, decisions, key files, verification and the next action. Supply active constraints on the first hop and when they change. Quote user corrections and record rejected approaches with reasons. Do not repeat these fields in the next prompt or require a routine handoff read.
-
-\`session_handoff\` writes Markdown${config.transcript ? ' and attempts a searchable transcript' : ''}, opens a fresh Session in the same working directory and queues the state for direct continuation. Read relevant sections only for gaps, conflicts or risk.${config.concludeTurn ? ' Success ends this turn.' : ''} Do not duplicate work after handoff. Never call mid-step, for trivial sessions or from a subagent.
-
-When the handoff request names a next-Session mode (for example \`agentPreset: "ptc"\`), pass that exact id as the \`agentPreset\` argument. Omit \`agentPreset\` only when the request says to inherit the current mode.
-
-${config.subagents === 'off' ? '' : `Subagent snapshots are limited. With \`subagents: "${config.subagents}"\`, running children ${config.subagents === 'interrupt' ? 'receive interrupt requests, not confirmed stops' : 'are left running'}. Record outstanding work explicitly. Verify activity before reassigning; the fresh Session cannot message old children directly.`}
-
-Current thresholds: ${thresholds}.`
+  const assessment = limit ?? assess(state, config)
+  if (assessment.level === 'normal') return ''
+  return `<session-pressure>\nlevel: required\nreason: ${assessment.reason}\naction: Stop all work. Call only session_handoff with a self-contained summary and nextPrompt. If using run_code, use exactly: await tools.session_handoff({"summary":"...","nextPrompt":"..."}) with JSON arguments.\n</session-pressure>`
 }
 
 /** Render a bullet list, preserving multi-line items with indentation. */
@@ -1032,7 +958,7 @@ function createTool(ctx, runHandoff) {
   return {
     name: TOOL_NAME,
     description:
-      'Create a durable Markdown handoff and continue the work in a fresh Session in the same workspace. Call once at a clean checkpoint when the user requests it or the current handoff policy and <session-pressure> block call for it. Transcript export, subagent handling and ending this turn depend on the current settings. The new Session cannot see this conversation, so every argument must be self-contained.',
+      'Create a durable Markdown handoff and continue the work in a fresh Session in the same workspace. Use for explicit user requests or when a required session-pressure block appears; then stop new work, perform only the minimum safe cleanup, and hand off. With autoHandoff disabled, only hand off on explicit request. A successful handoff ends work in this Session. The new Session cannot see this conversation, so every argument must be self-contained.',
     parameters: {
       type: 'object',
       properties: {
@@ -1109,7 +1035,7 @@ function createTool(ctx, runHandoff) {
       schema: {
         type: 'object',
         properties: {
-          status: { type: 'string', enum: ['created', 'reused'] },
+          status: { type: 'string', enum: ['pending', 'created', 'reused'] },
           newSessionId: { type: 'string' },
           handoffPath: { type: 'string' },
           transcriptPath: { oneOf: [{ type: 'string' }, { type: 'null' }] },
@@ -1139,13 +1065,14 @@ function createTool(ctx, runHandoff) {
           receiptSaved: { type: 'boolean' },
           message: { type: 'string' },
         },
-        required: ['status', 'newSessionId', 'handoffPath', 'transcriptPath', 'subagents', 'message'],
+        required: ['status', 'message'],
         additionalProperties: false,
       },
       render(_args, value) {
         return [{ type: 'text', text: value.message }]
       },
       presentationMeta(_args, value) {
+        if (value.status === 'pending') return { status: 'pending' }
         return {
           newSessionId: value.newSessionId,
           handoffPath: value.handoffPath,
@@ -1361,7 +1288,7 @@ async function performHandoff(options) {
     }
   }
   if (previousHandoff !== undefined && recordedId !== undefined && !forceNew && previousTarget?.durable === true) {
-    if (config.concludeTurn) exec.concludeTurn()
+    exec.concludeTurn?.()
     const message = [
       'Handoff already completed for this Session.',
       `- New Session: ${recordedId}`,
@@ -1503,24 +1430,16 @@ async function performHandoff(options) {
   timings.queuedAt = Date.now()
   try {
     const queued = await sessionController.prompt(
-      {
-        requestId,
-        sessionId: created.sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: continuation }],
-      },
+      { requestId, sessionId: created.sessionId, mode: 'queue', content: [{ type: 'text', text: continuation }] },
       exec.signal,
     )
     if (queued?.accepted === false) throw new Error('prompt not accepted')
   } catch (error) {
     throw new Error(`The fresh Session ${created.sessionId} was created, but the continuation prompt was rejected: ${String(error)}. The handoff document is at ${handoffPath}.`)
   }
-
   timings.admissionMs = performance.now() - admissionStart
   const sourceChanged = await changed()
-  // A recorded target is reused on retry, so only mark a seeded Session complete.
-  const receipt = JSON.stringify({ source: session.id, target: created.sessionId, requestId, sourceSeq,
-    sourceChanged, transcript: !!transcriptPath, timings, state: history.state }).replaceAll('>', '\\u003e').replaceAll('<', '\\u003c')
+  const receipt = JSON.stringify({ source: session.id, target: created.sessionId, requestId, sourceSeq, sourceChanged, transcript: !!transcriptPath, timings, state: history.state }).replaceAll('>', '\\u003e').replaceAll('<', '\\u003c')
   let recorded = false
   try {
     await appendFile(handoffPath, `\n${sourceChanged ? `> ${staleWarning}\n\n` : ''}<!-- dsh-handoff:v1 ${receipt} -->\n- ${labels.newSession}: \`${created.sessionId}\`\n`)
@@ -1528,8 +1447,7 @@ async function performHandoff(options) {
   } catch (error) {
     ctx.logger?.warn?.(`session_handoff could not record the new Session id in the handoff document: ${String(error)}`)
   }
-
-  if (config.concludeTurn) exec.concludeTurn()
+  exec.concludeTurn?.()
 
   const message = [
     'Handoff complete. A fresh Session was created.',
@@ -1615,7 +1533,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 8,
+    stateVersion: 10,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1637,43 +1555,18 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           fillStep: state.fillStep,
           fillScope: state.fillScope,
           tokenCount: assessment.tokenCount,
-          tokenLevel: assessment.tokenLevel,
-          ratioLevel: assessment.ratioLevel,
           level: assessment.level,
-          contextTokensWatch: config.contextTokensWatch,
-          contextTokensSoft: config.contextTokensSoft,
-          contextTokensUrgent: config.contextTokensUrgent,
+          reason: assessment.reason,
+          turnsThreshold: config.turnsThreshold,
+          stepsThreshold: config.stepsThreshold,
+          contextThreshold: config.contextThreshold,
+          contextTokensThreshold: config.contextTokensThreshold,
           coldCacheBoost: config.coldCacheBoost,
-          metrics: [
-            {
-              id: 'turns',
-              enabled: config.turnsEnabled,
-              value: state.turn,
-              watch: config.turnsWatch,
-              soft: config.turnsSoft,
-              urgent: config.turnsUrgent,
-              level: assessment.turnLevel,
-            },
-            {
-              id: 'steps',
-              enabled: config.stepsEnabled,
-              value: state.step,
-              watch: config.stepsWatch,
-              soft: config.stepsSoft,
-              urgent: config.stepsUrgent,
-              level: assessment.stepLevel,
-            },
-            {
-              id: 'context',
-              enabled: config.contextEnabled,
-              value: assessment.ratio,
-              watch: config.contextWatch,
-              soft: config.contextSoft,
-              urgent: config.contextUrgent,
-              level: assessment.contextLevel,
-            },
-          ],
+          metrics: assessment.metrics.map(({ id, enabled, value, threshold }) => ({ id, enabled, value, threshold })),
+          autoHandoff: config.autoHandoff,
           handoffPending: hasPendingHandoff(state),
+          handoffFailed: !!state.handoffFailed,
+          handoffParked: state.handoffSucceeded,
           handoffSucceeded: state.handoffSucceeded,
           newSessionId: state.newSessionId ?? null,
           autoOpenNewSession: config.autoOpenNewSession,
@@ -1698,6 +1591,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       fillBlocked: false,
       inheritedEventCount: Number.isSafeInteger(inheritedEventCount) ? inheritedEventCount : 0,
       handoffPending: [],
+      handoffFailed: false,
       handoffSucceeded: false,
       newSessionId: null,
     }),
@@ -1705,7 +1599,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       switch (event.type) {
         case 'session/end-seed':
           return event.data?.inherited === true
-            ? { ...state, handoffPending: [], handoffSucceeded: false, newSessionId: null }
+            ? { ...state, handoffPending: [], handoffSucceeded: false, handoffFailed: false, newSessionId: null }
             : state
         case 'turn/start':
           return { ...state, turn: Number(event.data?.turn) || state.turn, fillReady: false, fillBlocked: false }
@@ -1745,6 +1639,17 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             inputTokens: state.inputTokens + prompt,
           }
         }
+        case 'user/message': {
+          const source = event.data?.source
+          if (source?.kind !== 'session-handoff') return state
+          return {
+            ...state,
+            handoffPending: source.status === 'pending' ? [event.data.id] : [],
+            handoffFailed: source.status === 'failed',
+            handoffSucceeded: source.status === 'succeeded',
+            newSessionId: source.newSessionId ?? null,
+          }
+        }
         case 'tool/call': {
           if (event.data?.name !== TOOL_NAME) return state
           const callId = String(event.data.callId)
@@ -1761,13 +1666,16 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
           if (!pending.includes(callId)) return state
           const handoffPending = pending.filter((id) => id !== callId)
-          if (failed) return { ...state, handoffPending }
+          if (failed) return { ...state, handoffPending, handoffFailed: !state.handoffSucceeded }
+          if (event.data?.meta?.status === 'pending') return state
           const newSessionId = event.data?.meta?.newSessionId
+          if (!newSessionId) return { ...state, handoffPending }
           return {
             ...state,
             handoffPending,
             handoffSucceeded: true,
-            ...(typeof newSessionId === 'string' && newSessionId !== '' ? { newSessionId } : {}),
+            handoffFailed: false,
+            newSessionId,
           }
         }
         default:
@@ -1877,39 +1785,116 @@ export async function apply(ctx, rawConfig) {
     }
 
     let fill
+    const parked = new Set()
+    const wrapUp = new Map()
+    const failed = new Map()
+    const isUser = message => message.source?.kind === 'user'
+    const blocked = session => inFlight.has(session.id) || parked.has(session.id) || getPressureState(session)?.handoffSucceeded
+
+    function required(session, entering = false) {
+      if (!session || isChildSession(session)) return
+      const config = getConfig()
+      if (!config.autoHandoff) {
+        wrapUp.delete(session.id)
+        return
+      }
+      const active = wrapUp.get(session.id) ?? failed.get(session.id)
+      if (active) return active
+      const state = getPressureState(session)
+      if (!state) return
+      // The loop refreshes context after step/start, but asks pre-step for admission first.
+      const assessment = assess(entering ? { ...state, step: state.step + 1 } : state, config)
+      if (assessment.level !== 'required') return
+      return { reason: assessment.reason }
+    }
+
+    function fallback({ agent, signal }, predicted) {
+      const { session } = agent
+      if (signal?.aborted || blocked(session) || failed.has(session.id)) return
+      const limit = predicted ?? required(session)
+      if (!limit) return
+      const en = getConfig().language === 'en'
+      const title = currentSessionTitle(ctx, session) || session.id
+      const args = {
+        reason: limit.reason,
+        summary: en ? `Automatic handoff of ${title}. No model summary was provided.` : `自动交接：${title}。模型未提供收尾摘要。`,
+        nextPrompt: en ? 'Check the last user request and results in the transcript and task snapshot. Resume only verified unfinished work.' : '请核对转录中的最后一条用户要求、执行结果和任务快照，只继续已确认的未完成工作。',
+      }
+      // The serial listener cannot await its own driver, including on legacy Hosts.
+      void runHandoff(agent, args, { signal, limit }).catch(error => ctx.logger?.warn?.(`session_handoff: ${error}`))
+    }
+
+    function preserveInput(agent, messages) {
+      // A pre-step rejection consumes its claim. Requeue only human input, without waking the driver.
+      for (const message of messages) if (isUser(message)) agent.send(message, 'next-turn', false)
+    }
+
+    if (typeof ctx.on === 'function') {
+      install('handoff step gate', () => ctx.on('agent/pre-step', async (input, next) => {
+        const { agent, messages, signal } = input
+        const { session } = agent
+        if (isChildSession(session) || signal?.aborted) return next()
+        const limit = required(session, true)
+        if (blocked(session) || limit && (wrapUp.has(session.id) || failed.has(session.id) || fill?.active(session))) {
+          preserveInput(agent, messages)
+          fallback(input, limit)
+          return { kind: 'reject' }
+        }
+        const decision = await next()
+        if (signal?.aborted || decision.kind !== 'enter') return decision
+        if (blocked(session)) {
+          preserveInput(agent, messages)
+          return { kind: 'reject' }
+        }
+        if (limit) {
+          wrapUp.set(session.id, limit)
+          signal?.addEventListener('abort', () => wrapUp.delete(session.id), { once: true })
+        }
+        return decision
+      }))
+      install('handoff stop fallback', () => ctx.on('agent/turn-stopping', input => fallback(input)))
+      install('handoff error fallback', () => ctx.on('agent/error', input => fallback(input)))
+    }
+    if (typeof ctx.tools.guard === 'function') {
+      install('handoff tool gate', () => ctx.tools.guard(exec => {
+        const session = exec.agent?.session
+        if (!session || isChildSession(session)) return
+        if (blocked(session)) return 'This Session is handing off or has already handed off. Stop here.'
+        if (!required(session) || exec.name === TOOL_NAME) return
+        if (exec.name === 'run_code' && handoffProgram(exec.arguments?.code)) return
+        return 'Handoff required. Only session_handoff is allowed.'
+      }))
+    }
+
     if (typeof ctx.on === 'function') {
       install('session fill', () => {
-        fill = installSessionFill(ctx, getConfig, getPressureState, session => inFlight.has(session.id))
+        fill = installSessionFill(ctx, getConfig, getPressureState, session => blocked(session) || !!required(session))
         return fill
       })
       install('content redaction', () => installContentRedaction(ctx, getConfig))
     }
 
-    install('the Session policy section', () => ctx.systemPrompt.section({
-      name: 'session-handoff-policy',
-      order: 650,
-      text: () => policyText(getConfig()),
-    }))
     install('the pressure context block', () => ctx.systemPrompt.context({
       name: 'session-handoff-pressure',
       order: 4500,
       text: (context) => {
         const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
-        if (!session || isChildSession(session) || fill?.active(session)) return ''
-        return pressureText(getPressureState(session), getConfig())
+        if (!session || isChildSession(session) || fill?.active(session) || inFlight.has(session.id) || parked.has(session.id)) return ''
+        return pressureText(getPressureState(session), getConfig(), wrapUp.get(session.id))
       },
     }))
     async function archiveWhenIdle(agent, sourceSeq) {
       const { session } = agent
       try {
         if (typeof agent.whenIdle === 'function') await agent.whenIdle()
-        if (stopped || agent.status === 'running' || !getConfig().autoArchiveOldSession) return
+        if (stopped || agent.status === 'running' || agent.inbox?.hasPending || !getConfig().autoArchiveOldSession) return
         // The tool's own result and turn/end advance seq. User input and task
         // changes in that tail are not part of the handoff and must stay visible.
         const end = session.seq
         if (Number.isSafeInteger(sourceSeq) && end !== sourceSeq) {
           const tail = await session.readEvents?.(sourceSeq, end)
-          if (!tail || session.seq !== end || tail.some(e => /^(?:user\/message|turn\/start|team\/task|goal\/change|timeline\/)/.test(e.type)
+          if (!tail || session.seq !== end || tail.some(e => (e.type === 'user/message' && e.data?.source?.kind !== 'session-handoff')
+            || /^(?:turn\/start|team\/task|goal\/change|timeline\/)/.test(e.type)
             // Pause/continue are annotations. Report requests, reports and failures are background activity.
             || /^plugin:timeline\/(?:tree|select|import|import-ready|remove|priority|annotation|delivery|reply)$/.test(e.type)
             || (e.type === 'agent/inbox/spliced' && e.data.inserted?.length))) {
@@ -1924,24 +1909,73 @@ export async function apply(ctx, rawConfig) {
       }
     }
 
+    function notify(session, status, text, newSessionId) {
+      // A non-human notice updates the replayable projection without waking a parked Agent.
+      try {
+        session.append?.('user/message', {
+          id: randomUUID(), role: 'user', content: [{ type: 'text', text }],
+          source: { kind: 'session-handoff', status, ...(newSessionId ? { newSessionId } : {}) },
+        }, { surfaceOp: 'append' })
+      } catch (error) {
+        ctx.logger?.warn?.(`session_handoff: could not record ${status}: ${error}`)
+      }
+    }
+
     async function runHandoff(agent, args, exec) {
       const { session } = agent
+      const live = typeof agent.cancel === 'function' && typeof agent.whenIdle === 'function'
+      const detached = live && agent.status === 'running'
+      const pending = { status: 'pending', message: 'Handoff requested. Stop here; continuation will be queued once this Agent is idle.' }
       const running = inFlight.get(session.id)
-      if (running !== undefined) return running
+      if (running) return detached ? pending : running
+      if (live && blocked(session)) throw new Error('This Session has already handed off.')
+      const limit = exec.limit ?? required(session)
       const config = getConfig()
       const sourceSeq = session.seq
-      const operation = performHandoff({ ctx, config, agent, args, exec, getPressureState })
-      inFlight.set(session.id, operation)
-      try {
-        const result = await operation
-        // The tool must return before its own Agent can become idle.
-        if (result.status === 'created' && result.receiptSaved && !result.sourceChanged && config.autoArchiveOldSession) {
-          void archiveWhenIdle(agent, sourceSeq)
+      const finish = async () => {
+        try {
+          if (live) {
+            // The caller may be a tool in the very batch that must finish before whenIdle.
+            if (detached) await new Promise(resolve => setImmediate(resolve))
+            if (exec.signal?.aborted) return pending
+            if (stopped) throw new Error('Handoff plugin unloaded')
+            agent.cancel({ kind: 'hook', reason: 'session_handoff' }, { keepInbox: true })
+            await agent.whenIdle()
+            if (stopped) throw new Error('Handoff plugin unloaded')
+            // cancel returns unopened claims; discard automation, not explicit human input.
+            for (const message of [...agent.inbox.nextStep, ...agent.inbox.nextTurn]) {
+              if (!isUser(message)) agent.inbox.remove(message.id)
+            }
+            notify(session, 'pending', pending.message)
+          }
+          const result = await performHandoff({ ctx, config, agent, args, exec: detached ? { signal: new AbortController().signal } : exec, getPressureState })
+          if (live) {
+            parked.add(session.id)
+            failed.delete(session.id)
+            notify(session, 'succeeded', result.message, result.newSessionId)
+          }
+          if (result.status === 'created' && result.receiptSaved && !result.sourceChanged && config.autoArchiveOldSession) {
+            void archiveWhenIdle(agent, sourceSeq)
+          }
+          return result
+        } catch (error) {
+          if (live) {
+            if (limit) failed.set(session.id, limit)
+            notify(session, 'failed', `Handoff failed. Retry with /handoff. ${error.message}`)
+          }
+          throw error
+        } finally {
+          wrapUp.delete(session.id)
+          inFlight.delete(session.id)
         }
-        return result
-      } finally {
-        inFlight.delete(session.id)
       }
+      // Install the latch before yielding, including for sibling calls in a program.
+      const operation = Promise.resolve().then(finish)
+      inFlight.set(session.id, operation)
+      if (!detached) return operation
+      operation.catch(error => ctx.logger?.warn?.(`session_handoff: ${error}`))
+      exec.concludeTurn?.()
+      return pending
     }
 
     install('the session_handoff tool', () => ctx.tools.register(createTool(ctx, runHandoff)))

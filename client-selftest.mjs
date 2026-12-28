@@ -119,11 +119,12 @@ const view = {
   lastInputTokens: 162000,
   totalTokens: 3000000,
   ratio: 0.62,
-  level: 'recommended',
+  level: 'required',
   metrics: [
-    { id: 'turns', value: 21, watch: 10, soft: 20, urgent: 30, level: 'recommended' },
-    { id: 'steps', value: 520, watch: 250, soft: 500, urgent: 900, level: 'recommended' },
-    { id: 'context', value: 0.62, watch: 0.4, soft: 0.6, urgent: 0.85, level: 'recommended' },
+    { id: 'turns', enabled: true, value: 21, threshold: 30 },
+    { id: 'steps', enabled: true, value: 520, threshold: 900 },
+    { id: 'context', enabled: true, value: 0.62, threshold: 0.85 },
+    { id: 'contextTokens', enabled: true, value: 162000, threshold: 160000 },
   ],
   handoffPending: false,
   handoffSucceeded: false,
@@ -176,7 +177,7 @@ function findRing(node) {
 
 const collapsedRing = findRing(collapsed)
 if (collapsedRing === undefined) throw new Error('collapsed render missing usage ring')
-if (collapsedRing.props['data-level'] !== 'recommended') {
+if (collapsedRing.props['data-level'] !== 'required') {
   throw new Error(`unexpected ring level: ${String(collapsedRing.props['data-level'])}`)
 }
 if (collapsedRing.props['aria-hidden'] !== 'true') throw new Error('usage ring must be aria-hidden')
@@ -186,24 +187,19 @@ if (typeof ringCircles[1]?.props?.stroke !== 'string') throw new Error('usage ri
 if (typeof ringCircles[1]?.props?.strokeDasharray !== 'string') throw new Error('usage ring missing progress arc')
 if (!collapsedText.includes('dsh-handoff-pct') || !collapsedText.includes('62%')) throw new Error('collapsed render missing context percentage')
 
-const lowRing = findRing(render({ useProjection: () => ({ ...view, level: 'low' }) }))
-if (lowRing?.props['data-level'] !== 'low') throw new Error('healthy level must use the low ring')
-const urgentRing = findRing(render({ useProjection: () => ({ ...view, level: 'urgent' }) }))
-if (urgentRing?.props['data-level'] !== 'urgent') throw new Error('urgent level must use the urgent ring')
+const normalRing = findRing(render({ useProjection: () => ({ ...view, level: 'normal' }) }))
+if (normalRing?.props['data-level'] !== 'normal') throw new Error('normal status must use the normal ring')
+const requiredRing = findRing(render({ useProjection: () => ({ ...view, level: 'required' }) }))
+if (requiredRing?.props['data-level'] !== 'required') throw new Error('required status must use the required ring')
 const pendingRing = findRing(render({ useProjection: () => ({ ...view, handoffPending: true }) }))
 if (pendingRing?.props['data-level'] !== 'pending') throw new Error('pending handoff must use the pending ring')
 const doneRing = findRing(render({ useProjection: () => ({ ...view, handoffSucceeded: true }) }))
 if (doneRing?.props['data-level'] !== 'done') throw new Error('completed handoff must use the done ring')
-// Regression guard: --dsw-alias-brand-primary resolves to neutral-bluish-1000
-// (near black) in the DSH light palette, which painted the watch pip black.
-const watchRing = findRing(render({ useProjection: () => ({ ...view, level: 'watch' }) }))
-if (watchRing?.props['data-level'] !== 'watch') throw new Error('watch level must use the watch ring')
-const watchCircles = Array.isArray(watchRing.props.children) ? watchRing.props.children : [watchRing.props.children]
-const watchRingColor = String(watchCircles[1]?.props?.stroke ?? '')
-if (watchRingColor.includes('brand-primary')) {
-  throw new Error(`watch ring must not use the near-black brand token: ${watchRingColor}`)
-}
-if (!watchRingColor.includes('blue')) throw new Error(`watch ring must be blue: ${watchRingColor}`)
+// Only the normal and required threshold states remain in the UI.
+assert.match(source, /normal: '正常'/)
+assert.match(source, /required: '必须交接'/)
+assert.ok(source.includes("const LEVEL_COLOR = {\n      normal:") && source.includes("      required: 'var(--dsw-alias-state-error-primary"))
+assert.doesNotMatch(source.replace('`${id}Urgent`', ''), /\b(?:watch|soft|urgent|recommended|concludeTurn)\b/i)
 
 // The label itself is always tinted with the level colour, never a neutral
 // fallback that can render near-black on the dock.
@@ -288,42 +284,58 @@ const unavailableInput = render({ useInput: undefined })
 assert.equal(findPrimary(unavailableInput).props.disabled, true, 'missing input state fails closed')
 assert.match(JSON.stringify(unavailableInput), /无法读取当前输入状态/)
 
-// Disabled rows keep their counts, without a threshold comparison or a progress bar.
+// Disabled rows keep their counts without a threshold progress bar.
 const off = (...ids) => view.metrics.map(row => ids.includes(row.id) ? { ...row, enabled: false } : row)
 stateQueue.push(true)
-const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context') }) })
-assert.equal(findRing(mixed), undefined)
+const mixed = render({ useProjection: () => ({ ...view, metrics: off('steps', 'context', 'contextTokens') }) })
+assert.equal(findRing(mixed).props['data-level'], 'required')
 const mixedText = JSON.stringify(mixed)
 assert.equal(mixedText.match(/"className":"dsh-handoff-track"/g)?.length, 1)
-assert.equal(mixedText.match(/阈值已关闭/g)?.length, 2)
-assert.ok(findByText(mixed, ' / 20'))
+assert.ok(findByText(mixed, ' / 30'))
 assert.ok(findByText(mixed, '520'))
 assert.ok(findByText(mixed, '62%'))
-assert.equal(findByText(mixed, ' / 500'), undefined)
-assert.equal(findByText(mixed, ' / 60%'), undefined)
-// Turn-only pressure says nothing about how much context is in use.
+assert.ok(findByText(mixed, ' / 900'))
+assert.ok(findByText(mixed, ' / 85%'))
+// Status is a single projection-level normal/required value.
 for (const [turn, level, message] of [
-  [1, 'low', /均未达到留意阈值/],
-  [10, 'watch', /有指标达到留意阈值/],
-  [30, 'urgent', /完成当前动作后尽快交接/],
+  [1, 'normal', /尚未达到交接阈值/],
+  [30, 'required', /达到阈值/],
 ]) {
   stateQueue.push(true)
-  const metrics = off('steps', 'context').map(row => row.id === 'turns' ? { ...row, value: turn, level } : row)
+  const metrics = off('steps', 'context', 'contextTokens').map(row => row.id === 'turns' ? { ...row, value: turn } : row)
   const panel = render({ useProjection: () => ({ ...view, turn, level, ratio: 0.01, metrics }) })
   assert.match(JSON.stringify(panel), message)
 }
 stateQueue.push(true)
 let submitted = false
 const manual = render({
-  useProjection: () => ({ ...view, level: 'low', metrics: off('turns', 'steps', 'context') }),
-  inputActions: { setDraft(value) { assert.match(value, /仅手动交接/) }, submit() { submitted = true } },
+  useProjection: () => ({ ...view, level: 'normal', metrics: off('turns', 'steps', 'context', 'contextTokens') }),
+  inputActions: { setDraft(value) { assert.match(value, /请执行会话交接/) }, submit() { submitted = true } },
 })
 assert.ok(findByText(manual, '仅手动交接'))
-assert.match(JSON.stringify(manual), /所有压力阈值均已关闭/)
+assert.match(JSON.stringify(manual), /自动阈值交接已关闭/)
 assert.doesNotMatch(JSON.stringify(manual), /"className":"dsh-handoff-track"/)
 assert.equal(findPrimary(manual).props.disabled, false)
 findPrimary(manual).props.onClick()
 assert.equal(submitted, true)
+
+stateQueue.push(true)
+const autoOff = render({ useProjection: () => ({ ...view, autoHandoff: false }) })
+assert.ok(findByText(autoOff, '仅手动交接'))
+assert.ok(findByText(autoOff, '现在交接'))
+assert.doesNotMatch(JSON.stringify(autoOff), /已达到阈值/)
+stateQueue.push(true, true)
+let retryDraft, retries = 0
+const failure = render({
+  useProjection: () => ({ ...view, handoffFailed: true }),
+  inputActions: { setDraft(value) { retryDraft = value }, submit() { retries++ } },
+})
+assert.ok(findByText(failure, '交接失败'))
+assert.ok(findByText(failure, '重试交接'))
+assert.equal(findPrimary(failure).props.disabled, false)
+findPrimary(failure).props.onClick()
+assert.equal(retryDraft, '/handoff')
+assert.equal(retries, 1)
 
 // The handoff instruction itself is customisable. A saved edit on this device
 // wins over the built-in wording and over the Host config.
@@ -333,7 +345,7 @@ let customDraft
 stateQueue.push(true, false, '', '')
 const customExpanded = render({ inputActions: { setDraft: (value) => { customDraft = value }, submit() {} } })
 findPrimary(customExpanded).props.onClick()
-if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 建议交接，上下文 62%，第 21 轮第 520 步')) {
+if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 必须交接，上下文 62%，第 21 轮第 520 步')) {
   throw new Error(`custom prompt was not used: ${String(customDraft)}`)
 }
 store.delete(PROMPT_KEY)
@@ -418,6 +430,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
 {
   const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
   const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
+  assert.doesNotMatch(patch, /Watch|Soft|Urgent|concludeTurn|turnsWatch|stepsSoft|contextTokensUrgent/i)
+  assert.deepEqual(fields.filter(key => ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold'].includes(key)), ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold'])
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   assert.match(patch, /^        sessionFillEnabled: false$/m)
   assert.match(patch, /^        sessionFillThreshold: 20$/m)
@@ -425,9 +439,8 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.match(patch, /^        contentRedactionEnabled: false$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
-      turnsWatch: 10, turnsSoft: 20, turnsUrgent: 30, stepsWatch: 250, stepsSoft: 500, stepsUrgent: 900,
-      contextWatch: 0.4, contextSoft: 0.6, contextUrgent: 0.85, coldCacheBoost: 0.5,
-      contextTokensWatch: 48000, contextTokensSoft: 100000, contextTokensUrgent: 160000 } }
+      turnsEnabled: true, turnsThreshold: 30, stepsEnabled: true, stepsThreshold: 900,
+      contextEnabled: true, contextThreshold: 0.85, contextTokensThreshold: 160000, coldCacheBoost: 0.5 } }
   let page
   const writes = []
   const form = { getSnapshot: () => snapshot, mutate: async (...args) => { writes.push(args); return true } }
@@ -462,19 +475,20 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     return { controls, tree, submit: () => tree.props.onSubmit({ preventDefault() {} }) }
   }
   assert.deepEqual(Object.keys(editSettings().controls).sort(), fields.sort())
+  const current = snapshot
+  const { turnsThreshold, ...old } = snapshot.value
+  snapshot = { ...snapshot, value: { ...old, turnsUrgent: 22 } }
+  assert.equal(editSettings().controls.turnsThreshold.value, 22)
+  snapshot = { ...snapshot, value: { ...snapshot.value, turnsThreshold } }
+  assert.equal(editSettings().controls.turnsThreshold.value, 30)
+  snapshot = current
   assert.match(JSON.stringify(editSettings().tree), /各层未确认完成的任务也会列入索引/)
   editSettings().controls.autoHandoff.onChange({ target: { checked: false } })
-  const ratio = value => editSettings().controls.contextSoft.onChange({ target: { value: String(value), valueAsNumber: value } })
-  ratio('')
-  assert.equal(editSettings().controls.contextSoft.required, true)
-  assert.doesNotMatch(JSON.stringify(editSettings().tree), /应满足/)
-  ratio(0.3)
-  assert.match(JSON.stringify(editSettings().tree), /上下文占比应满足/)
-  await editSettings().submit()
-  assert.equal(writes.length, 0)
+  const ratio = value => editSettings().controls.contextThreshold.onChange({ target: { value: String(value), valueAsNumber: value } })
   ratio(0.7)
   await editSettings().submit()
-  assert.deepEqual(writes, [[[{ op: 'set', path: ['autoHandoff'], value: false }, { op: 'set', path: ['contextSoft'], value: 0.7 }], 7]])
+  assert.deepEqual(writes, [[[{ op: 'set', path: ['autoHandoff'], value: false }, { op: 'set', path: ['contextThreshold'], value: 0.7 }], 7]])
+  snapshot = { ...snapshot, value: { ...snapshot.value, autoHandoff: false, contextThreshold: 0.7 } }
   const archive = editSettings().controls.autoArchiveOldSession
   assert.equal(archive.role, 'switch')
   assert.equal(archive.checked, true)
@@ -483,7 +497,6 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(editSettings().controls.autoOpenNewSession.checked, true)
   await editSettings().submit()
   assert.deepEqual(writes[1], [[{ op: 'set', path: ['autoArchiveOldSession'], value: false }], 7])
-  ratio(0.8)
   snapshot = { ...snapshot, revision: 8 }
   await editSettings().submit()
   assert.equal(writes.length, 2)
@@ -493,13 +506,13 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled']) {
     const control = editSettings().controls[key]
     assert.equal(control.role, 'switch')
-    assert.equal(control.checked, true) // Legacy config without flags.
+    assert.equal(control.checked, true)
     toggle(key, false)
     const { controls } = editSettings()
     for (const [name, input] of Object.entries(controls)) {
       if (input.type !== 'number' || name === 'sessionFillThreshold') continue
-      const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.replace(/(Watch|Soft|Urgent)$/, '')
-      assert.equal(input.disabled, key === group + 'Enabled', name)
+      const group = name === 'coldCacheBoost' || name.startsWith('context') ? 'context' : name.startsWith('turns') ? 'turns' : name.startsWith('steps') ? 'steps' : ''
+      assert.equal(input.disabled, group !== '' && key === group + 'Enabled', name)
       assert.equal(input.value, snapshot.value[name])
     }
     toggle(key, true)
@@ -509,20 +522,20 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   ratio(0.3)
   editSettings().controls.coldCacheBoost.onChange({ target: { value: '' } })
   toggle('contextEnabled', false)
-  assert.doesNotMatch(JSON.stringify(editSettings().tree), /应满足/)
+  assert.doesNotMatch(JSON.stringify(editSettings().tree), /检查阈值数值/)
   assert.match(JSON.stringify(editSettings().tree), /要保存修改，请先重新启用/)
-  assert.equal(editSettings().controls.contextSoft.value, 0.6)
+  assert.equal(editSettings().controls.contextThreshold.value, 0.7)
   assert.equal(editSettings().controls.coldCacheBoost.value, 0.5)
   toggle('contextEnabled', true)
-  assert.match(JSON.stringify(editSettings().tree), /上下文占比应满足/)
+  assert.match(JSON.stringify(editSettings().tree), /请检查阈值数值/)
   toggle('contextEnabled', false)
   await editSettings().submit()
   assert.deepEqual(writes[2], [[{ op: 'set', path: ['contextEnabled'], value: false }], 8])
   snapshot = { ...snapshot, revision: 9, value: { ...snapshot.value, contextEnabled: false } }
-  assert.equal(editSettings().controls.contextTokensSoft.disabled, true)
+  assert.equal(editSettings().controls.contextTokensThreshold.disabled, true)
   toggle('contextEnabled', true)
-  assert.equal(editSettings().controls.contextTokensSoft.disabled, false)
-  assert.equal(editSettings().controls.contextSoft.value, 0.6)
+  assert.equal(editSettings().controls.contextTokensThreshold.disabled, false)
+  assert.equal(editSettings().controls.contextThreshold.value, 0.7)
   await editSettings().submit()
   assert.deepEqual(writes[3], [[{ op: 'set', path: ['contextEnabled'], value: true }], 9])
 
