@@ -22,6 +22,8 @@
   "files": [
     "index.js",
     "session-id-reuse.js",
+    "content-redaction.js",
+    "redaction-rules.js",
     "continuity.js",
     "transcript.js",
     "workers.js",

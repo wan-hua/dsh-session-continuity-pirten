@@ -48,13 +48,21 @@
 
 ## 配置
 
-在 DSH `0.4.0-rc.1` 中启用插件后，打开侧栏「插件 → 会话交接 → 设置」，可分组调整常用行为与文档、模型上下文缓存、压力阈值、转录和子智能体。
+在 DSH `0.4.0-rc.1` 中启用插件后，打开侧栏「插件 → 会话交接 → 设置」，可分组调整常用行为与文档、隐私保护、模型上下文缓存、压力阈值、转录和子智能体。
 
 - **保存**：点「保存更改」提交修改，使用同一 profile 的会话共享这些设置。已关闭的选项只保留上次保存的数值；要提交刚编辑的数值，请在保存前重新启用该项。页面不会自动保存，离开页面会丢弃未保存的改动。
 - **交接后自动归档旧会话**：默认开启，可在「交接方式」中关闭。无论使用 `session_handoff` 还是 `/handoff`，新会话的续接提示成功入队后，插件都会等旧会话空闲再尝试归档。此设置与「自动切换到新会话」相互独立。复用已有交接结果时不会补做归档。
 - **压力阈值**：在此分别开关轮数、步数和上下文。关闭某项后仍保留计数和阈值，但该项不参与压力判断。三项全关时压力保持 `low`，不会自动交接，仍可手动交接。
 - **阈值设置**：每项指标都按 `Watch ≤ Soft ≤ Urgent` 设置，`Soft` 对应建议交接（`recommended`）。上下文比例用 0 到 1 之间的小数，如 60% 填 `0.6`。
 - **「现在交接」提示词**：会话交接面板里保存的文案仅在本设备上优先于 `handoffPrompt`。在面板点「编辑 → 恢复默认」可清除本设备的覆盖；若 `handoffPrompt` 也为空，则使用内置文案。
+
+### 内容脱敏（默认关闭）
+
+开启「隐私保护 → 内容脱敏」并保存后，插件在 **pi-ai 发送模型请求前**，把消息文本中匹配的敏感值替换为占位符。此开关独立于「会话 ID 复用」。
+
+- **识别范围**：常见 API 密钥、Bearer 令牌、PEM 私钥、明确标注的密码，以及邮箱、中国大陆手机号和 18 位居民身份证号。规则可能漏报或误报，请勿依赖它发送真实凭据。
+- **处理范围**：当前及历史消息、系统提示、工具调用参数和结果，以及标题生成等辅助请求的消息文本。仅处理已识别的 pi-ai 适配器；不处理未知适配器、DeepSeek 官方直连、图片或其他二进制内容，不改请求认证头。
+- **本地仍有原文**：本地会话历史、交接文档和转录文件不变。插件不会自动还原占位符，模型照抄已脱敏的参数时，工具调用可能失败。
 
 ### 会话 ID 复用（默认关闭）
 
@@ -79,6 +87,7 @@
 | `contextWatch/Soft/Urgent` | 0.40 / 0.60 / 0.85 | 上下文比例阈值 |
 | `contextTokensWatch/Soft/Urgent` | 48000 / 100000 / 160000 | 上下文 token 绝对阈值；大窗口模型也能在质量下降前交接 |
 | `coldCacheBoost` | 0.5 | 缓存命中率低时抬升有效上下文比例（1 + boost × (1 − 命中率)） |
+| `contentRedactionEnabled` | false | 发送 pi-ai 请求前遮盖消息文本中匹配的凭据和个人信息 |
 | `sessionIdReuseEnabled` | false | 允许兼容的 pi-ai 请求复用空闲短会话的上游缓存标识 |
 | `sessionIdReuseThreshold` | 20 | 正整数；仅累计步数严格低于此值的会话可提供标识 |
 | `handoffDir` | `.dsh/handoffs` | 交接文档目录（相对 cwd 或绝对路径） |
@@ -115,7 +124,7 @@
 
 ## 兼容性与边界
 
-- 只作用于顶层会话；子智能体会话调用 `session_handoff` / `/handoff` 会被拒绝。
+- 会话交接只作用于顶层会话；子智能体会话调用 `session_handoff` / `/handoff` 会被拒绝。
 - 会话 ID 复用只支持 pi-ai 的 `openai-responses`、`openai-completions`、`openai-codex-responses` 和 `azure-openai-responses`。DeepSeek 官方直连、子智能体、预置历史的会话（seeded）及标题生成等辅助请求均保留原始 ID。宿主不支持所需适配器接口时，不复用。
 - DSH 0.4 按来源会话的工作区归属交接，不按路径猜测。切换过工作目录时保留当前目录，未分组的会话仍不分组。旧版保留按目录匹配工作区和读取投影的兼容逻辑。
 - 自动归档使用 DSH 原生归档功能，归档后会取消旧会话的置顶，不会删除历史记录。其他活动可能阻止归档，插件不会为了归档而强行停止任务。
@@ -131,6 +140,8 @@ node --check index.js
 node selftest.mjs          # selftest: ok
 node --check session-id-reuse.js
 node session-id-reuse-selftest.mjs
+node redaction-rules-selftest.mjs
+node content-redaction-selftest.mjs
 node --check client.js
 node client-selftest.mjs   # client selftest: ok
 node transcript-selftest.mjs

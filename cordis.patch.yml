@@ -26,6 +26,8 @@
         # Reuse only the upstream cache ID of idle sessions below this step count.
         sessionIdReuseEnabled: false
         sessionIdReuseThreshold: 20
+        # Mask recognized secrets and personal data in outgoing pi-ai message text.
+        contentRedactionEnabled: false
         # Where handoff documents are written, relative to the session cwd.
         handoffDir: .dsh/handoffs
         # Language for the generated document and the new-session prompt.

@@ -10,7 +10,8 @@ const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'ut
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(Object.keys(defaults).length, 33)
+assert.equal(Object.keys(defaults).length, 34)
+assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionIdReuseEnabled, false)
 assert.equal(defaults.sessionIdReuseThreshold, 20)
 assert.equal(defaults.autoArchiveOldSession, true)
@@ -23,6 +24,7 @@ if (Config === undefined) {
   for (const [key, value] of Object.entries({
     turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no',
     sessionIdReuseEnabled: 'no', sessionIdReuseThreshold: 0,
+    contentRedactionEnabled: 'no',
     turnsWatch: -1, stepsSoft: 1.5, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,

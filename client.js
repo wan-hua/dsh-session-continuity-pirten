@@ -68,6 +68,9 @@ window.__ModuleLoader__.load({
         reuseHint: '仅支持兼容的 pi-ai 接口，DeepSeek 官方直连不复用。会话空闲且累计步数低于阈值时，工作区、目录、提供方和模型都相同的新会话可复用其上游缓存 ID。本地会话 ID 和历史不变。',
         sessionIdReuseThreshold: '复用步数阈值',
         badReuseThreshold: '复用步数阈值必须是正整数。',
+        privacyGroup: '隐私保护',
+        contentRedactionEnabled: '内容脱敏',
+        redactionHint: '遮盖 pi-ai 外发消息、工具参数和结果文本中的常见密钥、凭据、邮箱、中国大陆手机号和身份证号。规则可能误报或漏报；不自动还原，工具调用可能失败。本地历史不变；未知适配器及 DeepSeek 官方直连不处理。',
         transcriptGroup: '会话转录',
         transcript: '另存可检索的转录',
         transcriptMaxChars: '转录字符上限',
@@ -184,6 +187,9 @@ window.__ModuleLoader__.load({
         reuseHint: 'Compatible pi-ai APIs only, not direct DeepSeek connections. A new session can reuse the upstream cache ID of an idle session below the step threshold if the workspace, directory, provider and model match. Local IDs and histories stay separate.',
         sessionIdReuseThreshold: 'Step threshold for reuse',
         badReuseThreshold: 'The step threshold for reuse must be a positive integer.',
+        privacyGroup: 'Privacy',
+        contentRedactionEnabled: 'Redact sensitive content',
+        redactionHint: 'Mask common keys, credentials, emails, and mainland Chinese mobile and ID numbers in messages, tool arguments and results sent via the recognized pi-ai adapter. Rules may misidentify or miss data. Placeholders are not restored and may break tool calls. Local history stays unchanged; unknown adapters and direct DeepSeek requests are excluded.',
         transcriptGroup: 'Session transcript',
         transcript: 'Save a searchable transcript',
         transcriptMaxChars: 'Transcript character limit',
@@ -290,7 +296,7 @@ window.__ModuleLoader__.load({
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
       const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true,
-        sessionIdReuseEnabled: false, sessionIdReuseThreshold: 20, ...base.value }
+        sessionIdReuseEnabled: false, sessionIdReuseThreshold: 20, contentRedactionEnabled: false, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
       // Keep hidden drafts for re-enabling before save, but show and retain the saved numbers while off.
@@ -378,6 +384,7 @@ window.__ModuleLoader__.load({
           section('cacheGroup',
             toggle('sessionIdReuseEnabled', 'reuseHint'),
             row('sessionIdReuseThreshold', number('sessionIdReuseThreshold', 1))),
+          section('privacyGroup', toggle('contentRedactionEnabled', 'redactionHint')),
           section('transcriptGroup',
             toggle('transcript'),
             row('transcriptMaxChars', number('transcriptMaxChars', 10000, 2000000), 'lengthHint'),

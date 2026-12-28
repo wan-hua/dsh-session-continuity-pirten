@@ -1,7 +1,7 @@
 /**
  * Session Handoff — Host half of the DeepSeek Harness plugin.
  *
- * It handles handoff and optional upstream cache ID reuse:
+ * It handles handoff and optional pi-ai request processing:
  *  1. folds each Session log into a small pressure projection (turn, step,
  *     context usage, token totals);
  *  2. publishes the pressure to the model as a dynamic <session-pressure>
@@ -9,7 +9,7 @@
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
- *  4. can reuse idle sessions' cache IDs on compatible pi-ai requests.
+ *  4. can redact outgoing text and reuse idle sessions' cache IDs independently.
  *
  * The Host half also wires the projection to the Client half (`client.js`), a
  * status strip in the composer dock that explains the current pressure and
@@ -23,6 +23,7 @@ import { buildTranscriptMarkdown } from './transcript.js'
 import { collectSubagents, subagentIndexText } from './workers.js'
 import { isContinuation, buildContinuity, continuityText, handoffRequestId } from './continuity.js'
 import { installSessionIdReuse } from './session-id-reuse.js'
+import { installContentRedaction } from './content-redaction.js'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
 const TOOL_NAME = 'session_handoff'
@@ -56,6 +57,7 @@ const DEFAULTS = Object.freeze({
   coldCacheBoost: 0.5,
   sessionIdReuseEnabled: false,
   sessionIdReuseThreshold: 20,
+  contentRedactionEnabled: false,
   handoffDir: '.dsh/handoffs',
   language: 'zh',
   // Empty = use the localized built-in wording in the Client half. A non-empty
@@ -114,6 +116,7 @@ async function loadConfigSchema() {
     coldCacheBoost: Schema.number().min(0).max(4),
     sessionIdReuseEnabled: Schema.boolean(),
     sessionIdReuseThreshold: Schema.natural().min(1).max(Number.MAX_SAFE_INTEGER),
+    contentRedactionEnabled: Schema.boolean(),
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
     language: Schema.union(['zh', 'en']),
     handoffPrompt: Schema.string().max(HANDOFF_PROMPT_MAX).role('textarea'),
@@ -275,6 +278,7 @@ function normalizeConfig(raw) {
     sessionIdReuseEnabled: input.sessionIdReuseEnabled === true,
     sessionIdReuseThreshold: Number.isSafeInteger(input.sessionIdReuseThreshold) && input.sessionIdReuseThreshold > 0
       ? input.sessionIdReuseThreshold : DEFAULTS.sessionIdReuseThreshold,
+    contentRedactionEnabled: input.contentRedactionEnabled === true,
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
     language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
     handoffPrompt: typeof input.handoffPrompt === 'string' ? input.handoffPrompt.trim().slice(0, HANDOFF_PROMPT_MAX) : DEFAULTS.handoffPrompt,
@@ -1862,6 +1866,7 @@ export async function apply(ctx, rawConfig) {
 
     if (typeof ctx.on === 'function') {
       install('session ID reuse', () => installSessionIdReuse(ctx, getConfig, getPressureState))
+      install('content redaction', () => installContentRedaction(ctx, getConfig))
     }
 
     install('the Session policy section', () => ctx.systemPrompt.section({

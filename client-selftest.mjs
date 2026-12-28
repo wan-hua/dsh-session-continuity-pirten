@@ -356,6 +356,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   assert.match(patch, /^        sessionIdReuseEnabled: false$/m)
   assert.match(patch, /^        sessionIdReuseThreshold: 20$/m)
+  assert.match(patch, /^        contentRedactionEnabled: false$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
       turnsWatch: 10, turnsSoft: 20, turnsUrgent: 30, stepsWatch: 250, stepsSoft: 500, stepsUrgent: 900,
@@ -497,6 +498,24 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(threshold().value, 8)
   await editSettings().submit()
   assert.deepEqual(writes[5], [[{ op: 'set', path: ['sessionIdReuseEnabled'], value: false }], 11])
+
+  // Redaction defaults off on old profiles and never changes cache settings.
+  snapshot = { ...snapshot, revision: 12, value: { ...snapshot.value, sessionIdReuseEnabled: false } }
+  const redaction = () => editSettings().controls.contentRedactionEnabled
+  assert.equal(redaction().role, 'switch')
+  assert.equal(redaction().checked, false)
+  assert.match(JSON.stringify(editSettings().tree), /隐私保护.*内容脱敏.*pi-ai.*误报或漏报.*不自动还原.*工具调用可能失败.*未知适配器及 DeepSeek 官方直连不处理/)
+  toggle('contentRedactionEnabled', true)
+  assert.equal(redaction()['aria-checked'], true)
+  assert.equal(threshold().disabled, true)
+  await editSettings().submit()
+  assert.deepEqual(writes[6], [[{ op: 'set', path: ['contentRedactionEnabled'], value: true }], 12])
+  snapshot = { ...snapshot, revision: 13, value: { ...snapshot.value, contentRedactionEnabled: true, sessionIdReuseEnabled: true } }
+  assert.equal(redaction().checked, true)
+  toggle('contentRedactionEnabled', false)
+  assert.equal(threshold().disabled, false)
+  await editSettings().submit()
+  assert.deepEqual(writes[7], [[{ op: 'set', path: ['contentRedactionEnabled'], value: false }], 13])
 }
 
 console.log('client selftest: ok')

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session Handoff",
-    "description": "Hand off long sessions automatically or with /handoff. Keep unfinished tasks and subagent snapshots, choose or inherit the model and preset, and use token-aware thresholds, searchable transcripts and optional cache ID reuse for pi-ai."
+    "description": "Hand off sessions automatically or with /handoff. Keep tasks and subagent snapshots, choose or inherit the model and preset, and use token-aware thresholds and searchable transcripts. For pi-ai, outbound text redaction and cache ID reuse are optional."
   }
 }
