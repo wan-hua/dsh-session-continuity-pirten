@@ -359,14 +359,38 @@ folded = projection.apply(folded, { type: 'tool/result', data: { message: { tool
 assert.equal(folded.handoffSucceeded, true)
 assert.equal(folded.newSessionId, 'new-session-1')
 
-// The model-facing context reflects "recommended" at 22 turns / 677 steps.
-const pressure = pressureContext.text({ agent: { session } })
-assert.match(pressure, /<session-pressure /)
-assert.match(pressure, /turn="22"/)
-assert.match(pressure, /step="677"/)
-assert.match(pressure, /level: recommended/)
-assert.match(pressure, /handoff: recommended/)
-assert.match(pressure, /cache_read="98%"/)
+// DSH compares context text across steps and may read it twice before committing.
+const readPressure = () => pressureContext.text({ session })
+const pressure = readPressure()
+assert.match(pressure, /<session-pressure>\nlevel: recommended/)
+assert.equal(readPressure(), pressure)
+{
+  const saved = { ...state }
+  state.turn = 1
+  for (const step of [1, 249, 250, 499, 500, 501, 899, 900, 901]) {
+    Object.assign(state, { step, lastInputTokens: 10000 + step, totalTokens: step * 20000 })
+    const view = projection.wire.view(state)
+    assert.equal(view.step, step)
+    assert.equal(view.lastInputTokens, 10000 + step)
+    if (step < 500) assert.equal(readPressure(), '')
+    else if (step < 900) assert.equal(readPressure(), pressure)
+    else assert.match(readPressure(), /level: urgent/)
+  }
+  const urgent = readPressure()
+  state.step++
+  assert.equal(readPressure(), urgent)
+  Object.assign(state, saved)
+  assert.equal(readPressure(), pressure)
+  for (const header of [{ origin: 'subagent' }, { parentSession: 'parent' }]) {
+    assert.equal(pressureContext.text({ session: { header } }), '')
+  }
+  state.handoffPending = ['pending-call']
+  assert.equal(readPressure(), '')
+  state.handoffPending = []
+  state.handoffSucceeded = true
+  assert.equal(readPressure(), '')
+  Object.assign(state, saved)
+}
 
 const policy = policySection.text()
 assert.match(policy, /session_handoff/)
@@ -400,8 +424,7 @@ assert.equal(coldView.level, 'recommended')
 const savedCache = { lastCacheHit: state.lastCacheHit, lastInputTokens: state.lastInputTokens }
 state.lastCacheHit = 0.1
 state.lastInputTokens = 60000
-const coldPressureText = pressureContext.text({ agent: { session } })
-assert.match(coldPressureText, /cold cache/)
+assert.equal(readPressure(), pressure, 'cache and token changes within a level must not refresh context')
 
 // Only the selected metric is urgent; the other two still recommend a handoff.
 for (const [id, high, omitted] of [
@@ -425,9 +448,7 @@ for (const [id, high, omitted] of [
     assert.equal(view.effectiveRatio, view.ratio)
     assert.equal(view.tokenCount, sample.lastInputTokens)
   }
-  const text = pressureContext.text({ agent: { session } })
-  assert.match(text, /handoff: recommended/)
-  assert.doesNotMatch(text, omitted)
+  assert.equal(readPressure(), pressure)
   assert.doesNotMatch(policySection.text(), omitted)
   updateSettings({ [key]: true })
   assert.equal(projection.wire.view(sample).level, 'urgent', id)
@@ -796,14 +817,10 @@ workspaces.pop()
       },
     },
   }
-  await apply(legacy, { turnsUrgent: 22, autoHandoff: false })
+  await apply(legacy, { turnsUrgent: 22 })
   assert.ok(legacyPressure, 'legacy pressure context registered')
   const legacyText = legacyPressure.text({ agent: { session } })
-  assert.match(legacyText, /<session-pressure /)
-  assert.match(legacyText, /turn="22"/)
-  assert.match(legacyText, /step="677"/)
   assert.match(legacyText, /level: urgent/)
-  assert.match(legacyText, /autoHandoff: false/)
   assert.ok(registryReads > 0, 'legacy registry stateOf was read')
 }
 
@@ -893,11 +910,12 @@ delete ctx.sessionController.selectModel
   assert.equal(view.handoffPrompt, 'Continue at {step}')
   assert.equal(view.autoOpenNewSession, false)
   assert.match(policySection.text(), /recommended at turn 25, step 700/)
-  assert.match(pressureContext.text({ agent: { session } }), /level: watch/)
+  assert.equal(readPressure(), '')
 
-  updateSettings({ autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off', concludeTurn: false })
+  updateSettings({ turnsSoft: 20, autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off', concludeTurn: false })
+  assert.equal(projection.wire.view(state).level, 'recommended')
   assert.match(policySection.text(), /autoHandoff: false/)
-  assert.match(pressureContext.text({ agent: { session } }), /autoHandoff: false/)
+  assert.equal(readPressure(), '')
   assert.match(command.input.hint, /instruction/)
   const manual = await tool.execute(
     { goal: 'Ship it', summary: 'manual handoff', remaining: ['test'], decisions: ['  '], nextPrompt: 'continue', forceNew: true },
@@ -939,6 +957,7 @@ delete ctx.sessionController.selectModel
   assert.doesNotMatch(promptedRequest.content[0].text, /全部完成|转录已关闭/)
   updateSettings(defaults)
   assert.equal(policySection.text(), policy)
+  assert.equal(readPressure(), pressure)
   assert.match(command.input.hint, /续接指令/)
 }
 
@@ -948,7 +967,7 @@ const allOff = projection.wire.view(state)
 assert.equal(allOff.level, 'low')
 assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow])
 assert.ok(allOff.metrics.every(m => m.enabled === false && m.level === 'low'))
-assert.doesNotMatch(pressureContext.text({ agent: { session } }), /signals:|handoff: (?:recommended|urgent)|recommended at/)
+assert.equal(readPressure(), '')
 assert.doesNotMatch(policySection.text(), /recommended at/)
 const archives = []
 ctx.workspaceRegistry.archiveSession = async (...args) => { archives.push(args) }

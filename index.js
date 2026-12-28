@@ -4,8 +4,7 @@
  * It handles handoff and optional pi-ai request processing:
  *  1. folds each Session log into a small pressure projection (turn, step,
  *     context usage, token totals);
- *  2. publishes the pressure to the model as a dynamic <session-pressure>
- *     runtime-context block plus a policy section;
+ *  2. notifies the model when pressure calls for a handoff;
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
@@ -333,27 +332,25 @@ function assess(state, config) {
   const tokenLevel = metricLevel(config.contextEnabled, tokenCount, config.contextTokensWatch, config.contextTokensSoft, config.contextTokensUrgent)
   const contextLevel = higherLevel(ratioLevel, tokenLevel)
   const level = [turnLevel, stepLevel, contextLevel].reduce(higherLevel, 'low')
-  const signals = []
-  if (turnLevel !== 'low') signals.push(`turn ${state.turn} (${turnLevel})`)
-  if (stepLevel !== 'low') signals.push(`step ${state.step} (${stepLevel})`)
-  if (contextLevel !== 'low') {
-    signals.push(`context ${Math.round(ratio * 100)}% / ${formatTokens(tokenCount)} tokens (${contextLevel})`)
-  }
-  if (ratio > 0 && effectiveRatio > ratio * 1.01) {
-    signals.push(`cold cache ${Math.round(cacheHit * 100)}% hit; effective context ${Math.round(effectiveRatio * 100)}%`)
-  }
-  return { level, ratio, effectiveRatio, cacheHit, tokenCount, turnLevel, stepLevel, contextLevel, ratioLevel, tokenLevel, signals }
+  return { level, ratio, effectiveRatio, cacheHit, tokenCount, turnLevel, stepLevel, contextLevel, ratioLevel, tokenLevel }
 }
 
-/** The live pressure block and the system policy must name the same active triggers. */
-function thresholdPolicy(config, separator = ' ') {
+function isChildSession({ header }) {
+  return header.origin === 'subagent' || header.parentSession !== undefined
+}
+
+function hasPendingHandoff(state) {
+  return Array.isArray(state.handoffPending) ? state.handoffPending.length > 0 : Boolean(state.handoffPending)
+}
+
+function thresholdPolicy(config) {
   const limits = (stage) => {
     const active = []
-    if (config.turnsEnabled) active.push(`turn${separator}${config[`turns${stage}`]}`)
-    if (config.stepsEnabled) active.push(`step${separator}${config[`steps${stage}`]}`)
+    if (config.turnsEnabled) active.push(`turn ${config[`turns${stage}`]}`)
+    if (config.stepsEnabled) active.push(`step ${config[`steps${stage}`]}`)
     if (config.contextEnabled) {
       const percent = Math.round(config[`context${stage}`] * 100)
-      active.push(`context${separator}${percent}% or ${formatTokens(config[`contextTokens${stage}`])} tokens`)
+      active.push(`context ${percent}% or ${formatTokens(config[`contextTokens${stage}`])} tokens`)
     }
     return active.join(', ')
   }
@@ -364,42 +361,15 @@ function thresholdPolicy(config, separator = ' ') {
   return { thresholds, disabledReason }
 }
 
-/** Build the model-facing pressure block. Empty string means "say nothing". */
-function pressureText(state, assessment, config) {
-  if (state === undefined) return ''
-  const percent = Math.round(assessment.ratio * 100)
-  const attributes = [
-    `turn="${state.turn}"`,
-    `step="${state.step}"`,
-    `context="${percent}%"`,
-    `context_tokens="${state.lastInputTokens}${state.contextWindow > 0 ? `/${state.contextWindow}` : ''}"`,
-    `cumulative_tokens="${formatTokens(state.totalTokens)}"`,
-  ]
-  if (state.inputTokens > 0 && state.cacheReadTokens >= 0) {
-    attributes.push(`cache_read="${Math.round((state.cacheReadTokens / state.inputTokens) * 100)}%"`)
-  }
-
-  const lines = [`<session-pressure ${attributes.join(' ')}>`, `level: ${assessment.level}`]
-  const { thresholds, disabledReason } = thresholdPolicy(config, '>=')
-  if (disabledReason) {
-    lines.push(`handoff: automatic handoff is disabled (${disabledReason}). Do not call session_handoff on your own; only call it when the user explicitly asks to hand off.`)
-  } else if (state.handoffSucceeded) {
-    lines.push('handoff: already completed in this session; do not call session_handoff again.')
-  } else if (state.handoffPending.length > 0) {
-    lines.push('handoff: a session_handoff call is already pending; do not start another.')
-  } else if (assessment.level === 'urgent') {
-    lines.push('handoff: urgent — finish the current atomic action, then call session_handoff before starting anything new.')
-  } else if (assessment.level === 'recommended') {
-    lines.push('handoff: recommended — call session_handoff at the next durable checkpoint.')
-  } else if (assessment.level === 'watch') {
-    lines.push('handoff: watch — keep the next durable checkpoint in mind; do not interrupt atomic work.')
-  } else {
-    lines.push('handoff: not needed yet; keep working.')
-  }
-  if (assessment.signals.length > 0) lines.push(`signals: ${assessment.signals.join(', ')}`)
-  if (thresholds) lines.push(`thresholds: ${thresholds}`)
-  lines.push('</session-pressure>')
-  return lines.join('\n')
+// DSH appends a user message when any context text changes. Keep live counters in the panel.
+function pressureText(state, config) {
+  if (!state || !config.autoHandoff || state.handoffSucceeded || hasPendingHandoff(state)) return ''
+  const { level } = assess(state, config)
+  if (level !== 'recommended' && level !== 'urgent') return ''
+  const action = level === 'urgent'
+    ? 'finish the current atomic action, then call session_handoff before starting anything new.'
+    : 'call session_handoff at the next durable checkpoint.'
+  return `<session-pressure>\nlevel: ${level}\nhandoff: ${level} — ${action}\n</session-pressure>`
 }
 
 /** Policy section rendered at prompt assembly, including after a live update. */
@@ -412,7 +382,7 @@ Automatic handoff is currently disabled by configuration (${disabledReason}). Do
   }
   return `## Session longevity and handoff
 
-Long sessions accumulate context and degrade reasoning quality. The host publishes a \`<session-pressure>\` block with the current turn, step, context usage, and a level: \`low\`, \`watch\`, \`recommended\`, or \`urgent\`.
+Only the latest runtime context applies. Without a \`<session-pressure>\` block there, do not hand off unless the user asks. Never repeat a pending or completed handoff.
 
 When the level is \`recommended\` or \`urgent\` AND the work is at a durable checkpoint, call \`session_handoff\` exactly once. A durable checkpoint means:
 - no file edit is half-applied and no long command is still running;
@@ -1166,9 +1136,7 @@ function createTool(ctx, runHandoff) {
     async execute(args, exec) {
       const agent = exec.agent ?? serviceOf(ctx, 'agents')?.currentInitiator?.()
       if (agent === undefined) throw new Error('session_handoff must run inside an agent Session')
-      const session = agent.session
-      const header = session.header
-      if (header.origin === 'subagent' || header.parentSession !== undefined) {
+      if (isChildSession(agent.session)) {
         throw new Error('session_handoff is only available in a top-level Session, not in a subagent Session')
       }
 
@@ -1679,9 +1647,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
               level: assessment.contextLevel,
             },
           ],
-          handoffPending: Array.isArray(state.handoffPending)
-            ? state.handoffPending.length > 0
-            : Boolean(state.handoffPending),
+          handoffPending: hasPendingHandoff(state),
           handoffSucceeded: state.handoffSucceeded,
           newSessionId: state.newSessionId ?? null,
           autoOpenNewSession: config.autoOpenNewSession,
@@ -1879,11 +1845,8 @@ export async function apply(ctx, rawConfig) {
       order: 4500,
       text: (context) => {
         const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
-        if (session === undefined) return ''
-        const state = getPressureState(session)
-        if (state === undefined) return ''
-        const config = getConfig()
-        return pressureText(state, assess(state, config), config)
+        if (!session || isChildSession(session)) return ''
+        return pressureText(getPressureState(session), getConfig())
       },
     }))
     async function archiveWhenIdle(agent, sourceSeq) {
@@ -1949,8 +1912,7 @@ export async function apply(ctx, rawConfig) {
               throw new Error('/handoff must run inside an agent Session')
             }
             const session = agent.session
-            const header = session.header
-            if (header.origin === 'subagent' || header.parentSession !== undefined) {
+            if (isChildSession(session)) {
               throw new Error('/handoff is only available in a top-level Session, not in a subagent Session')
             }
             const trimmed = String(rawInput ?? '').trim()
