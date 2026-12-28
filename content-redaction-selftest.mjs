@@ -11,7 +11,7 @@ const llm = { adapters: new Map(), forAdapter(request) {
 } }
 const original = llm.forAdapter
 const events = new EventEmitter()
-const config = { contentRedactionEnabled: false }
+const config = { contentRedactionEnabled: false, disabledSessionIds: [] }
 const ctx = {
   get: key => key === 'llm' ? llm : undefined,
   accessor(name, hooks) {
@@ -71,6 +71,10 @@ assert.deepEqual(JSON.parse(output.messages[3].content[1].arguments), {
 })
 assert.equal(output.messages[5], messages[5])
 assert.equal(llm.forAdapter(input, pi).messages[3], output.messages[3])
+config.disabledSessionIds = ['local']
+assert.equal(llm.forAdapter(input, pi).messages, messages, 'a disabled Session bypasses content redaction')
+assert.equal(llm.forAdapter({ ...input, sessionId: 'other' }, pi).messages[3], output.messages[3], 'other Sessions remain redacted')
+config.disabledSessionIds = []
 assert.equal(JSON.stringify(input), before)
 assert.equal(llm.forAdapter(input, new DeepSeekAdapter()).messages, messages)
 const clean = { filtered: true, messages: [{ role: 'user', content: [text('hello')] }] }

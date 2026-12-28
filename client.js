@@ -1,14 +1,13 @@
 /**
  * Session Handoff — Client half.
  *
- * A compact status strip in the composer dock. It reads the host-owned
+ * A status ring in the composer toolbar. It reads the host-owned
  * `sessionHandoffPressure` projection (wired by index.js) and explains, in
  * plain language, whether this conversation is still healthy or should hand
  * off. The primary action puts a handoff request into the composer and sends
  * it, so the model can decide the exact checkpoint itself.
  *
- * The dock uses the projection and InputActions. The bundle settings page
- * edits the Host entry through DSH's shared configuration form.
+ * The panel and bundle settings share the Host's configuration form.
  */
 
 window.__ModuleLoader__.load({
@@ -64,7 +63,7 @@ window.__ModuleLoader__.load({
         cacheHint: '命中率越低，越早触发交接。设为 0 关闭，最大为 4。',
         fillGroup: '会话填充',
         sessionFillEnabled: '收尾时补足步数',
-        fillHint: '本会话跨轮累计步数。正常收尾时若未达标，将继续当前轮次，不更改会话 ID。每补一步都会额外请求模型，增加等待时间、Token 用量和费用。可随时停止。',
+        fillHint: '本会话跨轮累计步数。正常收尾时若未达标，将自动补步，必要时在同一会话开启下一轮。每补一步都会额外请求模型，增加等待时间、Token 用量和费用。可随时停止。',
         sessionFillThreshold: '会话最低步数',
         badFillThreshold: '会话最低步数必须是 1 到 100 之间的整数。',
         sessionFillSubagents: '同时填充本地子代理',
@@ -72,6 +71,15 @@ window.__ModuleLoader__.load({
         fillProgress: '本会话累计步数 / 最低步数',
         handoffInputBlocked: '请先发送或处理当前草稿、引用和附件；交接不会替换未发送的输入。',
         handoffInputUnavailable: '无法读取当前输入状态，交接已暂时禁用以保护草稿。',
+        sessionEnabled: '启用本会话插件',
+        sessionEnabledHint: '仅关闭当前会话，不修改全局插件设置；同时暂停本会话内容脱敏。',
+        sessionDisabled: '本会话已关闭',
+        sessionDisabledDesc: '本会话不会自动交接或进行会话填充。打开此开关后恢复。',
+        sessionEnabledSaved: '已启用本会话',
+        sessionDisabledSaved: '已关闭本会话',
+        sessionToggleUnavailable: '当前设置不可写，无法切换本会话。',
+        sessionToggleSaveFailed: '切换本会话失败，请重试。',
+        sessionToggleSaving: '正在切换…',
         privacyGroup: '隐私保护',
         contentRedactionEnabled: '内容脱敏',
         redactionHint: '遮盖 pi-ai 外发消息、工具参数和结果文本中的常见密钥、凭据、邮箱、中国大陆手机号和身份证号。规则可能误报或漏报；不自动还原，工具调用可能失败。本地历史不变；未知适配器及 DeepSeek 官方直连不处理。',
@@ -106,6 +114,9 @@ window.__ModuleLoader__.load({
         unsaved: '有未保存的更改',
         inactiveEdits: '已关闭的选项只保留原值。要保存修改，请先重新启用。',
         subtitle: '长会话的健康检查',
+        pressure: '会话压力',
+        elevatedPressure: '压力偏高',
+        cacheAdjusted: '缓存修正后',
         health: '健康',
         normal: '正常',
         required: '必须交接',
@@ -188,7 +199,7 @@ window.__ModuleLoader__.load({
         cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
         fillGroup: 'Session fill',
         sessionFillEnabled: 'Fill missing steps at the end of a turn',
-        fillHint: 'Steps count across turns in this session. If the model finishes normally below the target, the current turn continues without changing the session ID. Each extra step makes another model request and adds time, tokens and cost. You can stop at any time.',
+        fillHint: 'Steps count across turns in this session. If the model finishes normally below the target, filling continues automatically, starting another turn in the same session if needed. Each extra step makes another model request and adds time, tokens and cost. You can stop at any time.',
         sessionFillThreshold: 'Minimum steps per session',
         badFillThreshold: 'Minimum steps must be an integer from 1 to 100.',
         sessionFillSubagents: 'Include local subagents',
@@ -196,6 +207,15 @@ window.__ModuleLoader__.load({
         fillProgress: 'Steps in this session / minimum steps',
         handoffInputBlocked: 'Send or handle the current draft, references, and attachments first. Handoff will not replace unsent input.',
         handoffInputUnavailable: 'Current input state is unavailable. Handoff is disabled to protect your draft.',
+        sessionEnabled: 'Enable this session',
+        sessionEnabledHint: 'Only this session changes; the global setting is unchanged. Content redaction also pauses here.',
+        sessionDisabled: 'Session plugin off',
+        sessionDisabledDesc: 'Automatic handoff and session filling are paused for this session. Turn this on to resume.',
+        sessionEnabledSaved: 'Session plugin enabled',
+        sessionDisabledSaved: 'Session plugin disabled',
+        sessionToggleUnavailable: 'Settings are read-only; this session cannot be toggled.',
+        sessionToggleSaveFailed: 'Could not toggle this session. Try again.',
+        sessionToggleSaving: 'Updating…',
         privacyGroup: 'Privacy',
         contentRedactionEnabled: 'Redact sensitive content',
         redactionHint: 'Mask common keys, credentials, emails, and mainland Chinese mobile and ID numbers in messages, tool arguments and results sent via the recognized pi-ai adapter. Rules may misidentify or miss data. Placeholders are not restored and may break tool calls. Local history stays unchanged; unknown adapters and direct DeepSeek requests are excluded.',
@@ -231,6 +251,9 @@ window.__ModuleLoader__.load({
         inactiveEdits: 'Disabled settings keep their saved values. Re-enable them to save edits.',
         title: 'Session handoff',
         subtitle: 'A health check for long conversations',
+        pressure: 'Session pressure',
+        elevatedPressure: 'Elevated pressure',
+        cacheAdjusted: 'Cache-adjusted',
         health: 'Healthy',
         normal: 'Normal',
         required: 'Handoff required',
@@ -479,12 +502,11 @@ window.__ModuleLoader__.load({
       }
     `
 
-    // Level colors must stay readable on both themes. Do not use
-    // Keep status colors readable on both themes; use semantic success/error tokens.
     const LEVEL_COLOR = {
       normal: 'var(--dsw-alias-state-success-primary, #16a34a)',
       required: 'var(--dsw-alias-state-error-primary, #dc2626)',
     }
+    const DISABLED_COLOR = 'var(--dsw-alias-label-tertiary, rgba(0,0,0,.4))'
 
     // Module-level so returning to the old Session does not bounce the user
     // into the new one again (the component remounts when the view changes).
@@ -524,21 +546,22 @@ window.__ModuleLoader__.load({
       return `${Math.round(value * 100)}%`
     }
 
-    function metricValue(id, metric, view) {
-      if (id === 'context') {
-        return {
-          value: Number(view.ratio) || 0,
-          display: pct(Number(view.ratio) || 0),
-          threshold: Number(metric.threshold) || 0,
-          thresholdDisplay: pct(Number(metric.threshold) || 0),
-        }
-      }
-      return {
-        value: Number(metric.value) || 0,
-        display: String(Math.round(Number(metric.value) || 0)),
-        threshold: Number(metric.threshold) || 0,
-        thresholdDisplay: String(Math.round(Number(metric.threshold) || 0)),
-      }
+    // Host metric values include the cold-cache adjustment; view.ratio is raw context usage.
+    function metricPressure({ enabled, value, threshold }) {
+      if (enabled === false || !Number.isFinite(value) || !Number.isFinite(threshold) || threshold <= 0) return null
+      return Math.max(0, value / threshold)
+    }
+
+    function pressurePercent(ratio) {
+      // 0.72 / 0.8 is just below 0.9 in floating point. Keep the label and color in sync.
+      return Math.floor((ratio + Number.EPSILON) * 100)
+    }
+
+    function pressureColor(percent) {
+      if (percent >= 90) return LEVEL_COLOR.required
+      if (percent >= 70) return 'var(--dsw-alias-state-warn-primary)'
+      if (percent >= 50) return LEVEL_COLOR.normal
+      return 'var(--dsw-alias-state-idle-primary)'
     }
 
     function levelLabel(t, level) {
@@ -550,11 +573,12 @@ window.__ModuleLoader__.load({
     }
 
     function MetricBar({ id, metric, view, t }) {
-      const enabled = metric.enabled !== false
-      const info = metricValue(id, metric, view)
-      const ratio = Math.max(0, Math.min(1, info.value / (info.threshold || 1)))
-      const color = LEVEL_COLOR[view.level] ?? LEVEL_COLOR.normal
-      const label = t(id)
+      const ratio = metricPressure(metric)
+      const percent = ratio === null ? null : pressurePercent(ratio)
+      const format = id === 'context' ? pct : value => String(Math.round(value))
+      const value = id === 'context' ? view.ratio : metric.value
+      const label = id === 'context' && ratio !== null && metric.value > value
+        ? `${t(id)} · ${t('cacheAdjusted')} ${pct(metric.value)}` : t(id)
       return h(
         'div',
         { className: 'dsh-handoff-metric' },
@@ -565,27 +589,22 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { className: 'dsh-handoff-metric-value' },
-            h('strong', null, info.display),
-            h('span', { className: 'dsh-handoff-metric-threshold' }, ` / ${info.thresholdDisplay}`),
+            h('strong', null, format(value || 0)),
+            h('span', { className: 'dsh-handoff-metric-threshold' }, ` / ${format(metric.threshold || 0)}`),
           ),
         ),
-        enabled && h(
+        ratio !== null && h(
           'div',
-          { className: 'dsh-handoff-track' },
+          { className: 'dsh-handoff-track', title: `${label} · ${t('pressure')} ${percent}%` },
           h('span', {
             className: 'dsh-handoff-fill',
-            style: { width: `${Math.round(ratio * 100)}%`, background: color },
+            style: { width: pct(Math.min(1, ratio)), background: pressureColor(percent) },
           }),
         ),
       )
     }
 
-    function FillProgress({ form, view, t }) {
-      const snapshot = React.useSyncExternalStore(
-        React.useCallback(notify => form?.subscribe?.(notify) ?? (() => {}), [form]),
-        () => form?.getSnapshot?.(),
-      )
-      const saved = snapshot?.status === 'ready' ? snapshot.value : undefined
+    function FillProgress({ saved, view, t }) {
       if (!(saved?.sessionFillEnabled ?? view.fillEnabled)) return null
       if (view.fillScope !== 'main' && !(view.fillScope === 'subagent' && (saved?.sessionFillSubagents ?? view.fillSubagents))) return null
       const target = saved?.sessionFillThreshold ?? view.fillThreshold
@@ -601,11 +620,19 @@ window.__ModuleLoader__.load({
     }
 
     function HandoffStrip(props) {
-      const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions } = props
+      const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions, form } = props
       const view = useProjection(PROJECTION_KEY)
       const inputReady = props.useInput?.(state => state?.phase === 'plain' && state.draft === ''
         && Array.isArray(state.occurrences) && state.occurrences.length === 0
         && Array.isArray(state.attachmentIds) && state.attachmentIds.length === 0)
+      const settings = React.useSyncExternalStore(
+        React.useCallback(listener => form?.subscribe?.(listener) ?? (() => {}), [form]),
+        () => form?.getSnapshot?.(),
+      )
+      const saved = settings?.status === 'ready' ? settings.value : undefined
+      const disabledSessionIds = Array.isArray(saved?.disabledSessionIds) ? saved.disabledSessionIds : undefined
+      const sessionEnabled = !disabledSessionIds?.includes(String(sessionId))
+      const toggleReady = !!disabledSessionIds && settings.writable === true && typeof form?.mutate === 'function'
       const [open, setOpen] = React.useState(false)
       const [sent, setSent] = React.useState(false)
       const [preset, setPreset] = React.useState('')
@@ -613,7 +640,12 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = React.useState(false)
       const [draftPrompt, setDraftPrompt] = React.useState('')
       const [customPrompt, setCustomPrompt] = React.useState(readStoredPrompt())
+      const [toggleBusy, setToggleBusy] = React.useState(false)
+      const [toggleStatus, setToggleStatus] = React.useState('')
       const rootRef = React.useRef(null)
+      const toggleRef = React.useRef(null)
+      const panelId = `dsh-handoff-panel-${String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '-')}`
+      const panelTitleId = `${panelId}-title`
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -641,17 +673,19 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const id = view?.newSessionId
         if (typeof id !== 'string' || id === '') return undefined
+        if (!sessionEnabled || settings?.status === 'loading') return undefined
         if (view?.autoOpenNewSession === false) return undefined
         const api = getUiWorkspace?.()
         if (typeof api?.openSession !== 'function') return undefined
         const key = `${String(sessionId)}:${id}`
         if (autoOpenedSessions.has(key)) return undefined
+        const skip = () => autoOpenedSessions.has(key) || form?.getSnapshot?.()?.value?.disabledSessionIds?.includes?.(String(sessionId))
         // Do not add the key until the navigation actually fires: a re-render
         // during these 350 ms must not burn the one-shot guard.
         // Deliberately no cleanup — the navigation is still wanted if the strip
         // unmounts while the old turn is concluding.
         setTimeout(() => {
-          if (autoOpenedSessions.has(key)) return
+          if (skip()) return
           try {
             api.openSession(id)
             autoOpenedSessions.add(key)
@@ -661,7 +695,7 @@ window.__ModuleLoader__.load({
             // navigation was refused rather than merely slow.
             Promise.resolve(getSessions?.()?.refresh?.())
               .then(() => {
-                if (autoOpenedSessions.has(key)) return
+                if (skip()) return
                 api.openSession(id)
                 autoOpenedSessions.add(key)
               })
@@ -669,7 +703,11 @@ window.__ModuleLoader__.load({
           }
         }, 350)
         return undefined
-      }, [getSessions, getUiWorkspace, sessionId, view?.newSessionId, view?.autoOpenNewSession])
+      }, [form, getSessions, getUiWorkspace, sessionEnabled, sessionId, settings?.status, view?.newSessionId, view?.autoOpenNewSession])
+
+      React.useEffect(() => {
+        if (open) toggleRef.current?.focus?.()
+      }, [open])
 
       React.useEffect(() => {
         if (!sent) return
@@ -682,6 +720,10 @@ window.__ModuleLoader__.load({
       }, [sent, view?.handoffPending, view?.handoffFailed, view?.handoffSucceeded])
 
       const rows = Array.isArray(view?.metrics) ? view.metrics : []
+      const peak = rows.reduce((highest, metric) => {
+        const ratio = metricPressure(metric)
+        return ratio !== null && (!highest || ratio > highest.ratio) ? { id: metric.id, ratio } : highest
+      }, null)
       const manual = view?.autoHandoff === false || (rows.length > 0 && rows.every(metric => !metric.enabled))
       const failed = view?.handoffFailed === true && !view.handoffPending && !view.handoffSucceeded
       const level = failed || (!manual && view?.level === 'required') ? 'required' : 'normal'
@@ -696,19 +738,40 @@ window.__ModuleLoader__.load({
         : []
       const succeeded = view?.handoffSucceeded === true
       const pending = view?.handoffPending === true || (sent && !failed && !succeeded)
-      const accent = succeeded ? LEVEL_COLOR.normal : LEVEL_COLOR[level] ?? LEVEL_COLOR.normal
-      const canOpen = succeeded && typeof view?.newSessionId === 'string' && view.newSessionId !== ''
+      const waiting = view == null
+      const peakPercent = pressurePercent(peak?.ratio ?? 0)
+      const accent = waiting || !sessionEnabled ? DISABLED_COLOR : succeeded ? LEVEL_COLOR.normal
+        : failed || pending ? LEVEL_COLOR.required : pressureColor(peakPercent)
+      const pressureLabel = sessionEnabled && peak ? `${t('pressure')} ${peakPercent}% · ${t(peak.id)}` : ''
+      const canOpen = sessionEnabled && succeeded && typeof view?.newSessionId === 'string' && view.newSessionId !== ''
       const inputWarning = !inputActions ? t('unavailable') : inputReady === true ? undefined
         : t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
-      const canRequestHandoff = !!inputActions && inputReady === true && !succeeded && !pending
-      const statusLabel = succeeded ? t('done') : pending ? t('handoff') : failed ? t('failed') : manual ? t('manual') : levelLabel(t, level)
-      const description = succeeded ? t('doneDesc') : pending ? t('waiting') : failed ? t('failedDesc') : manual ? t('manualDesc') : levelDesc(t, level)
-      const pipLevel = succeeded ? 'done' : pending ? 'pending' : level
-      const pipColor = succeeded
-        ? LEVEL_COLOR.normal
-        : pending
-          ? LEVEL_COLOR.required
-          : LEVEL_COLOR[level] ?? LEVEL_COLOR.normal
+      const canRequestHandoff = sessionEnabled && !!inputActions && inputReady === true && !succeeded && !pending
+      const statusLabel = !sessionEnabled ? t('sessionDisabled') : succeeded ? t('done') : pending ? t('handoff') : failed ? t('failed') : manual ? t('manual')
+        : level === 'normal' && peakPercent >= 70 ? t('elevatedPressure') : levelLabel(t, level)
+      const description = !sessionEnabled ? t('sessionDisabledDesc') : succeeded ? t('doneDesc') : pending ? t('waiting') : failed ? t('failedDesc') : manual ? t('manualDesc') : levelDesc(t, level)
+      const ringLevel = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done' : pending ? 'pending' : level
+      const detail = waiting ? t('noData') : canOpen ? t('openNew')
+        : `${statusLabel} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`
+      const triggerLabel = [t('title'), pressureLabel, detail].filter(Boolean).join(' · ')
+
+      const toggleSession = React.useCallback(async () => {
+        if (!toggleReady || toggleBusy) return
+        const id = String(sessionId)
+        const next = sessionEnabled
+          ? [...disabledSessionIds, id]
+          : disabledSessionIds.filter(value => value !== id)
+        setToggleBusy(true)
+        setToggleStatus('sessionToggleSaving')
+        try {
+          const ok = await form.mutate([{ op: 'set', path: ['disabledSessionIds'], value: next }], settings.revision)
+          setToggleStatus(ok ? (sessionEnabled ? 'sessionDisabledSaved' : 'sessionEnabledSaved') : 'sessionToggleSaveFailed')
+        } catch {
+          setToggleStatus('sessionToggleSaveFailed')
+        } finally {
+          setToggleBusy(false)
+        }
+      }, [disabledSessionIds, form, sessionEnabled, sessionId, settings, toggleBusy, toggleReady])
 
       // Prompt resolution order: this device's saved edit, then the Host config
       // (`handoffPrompt` on the projection), then the built-in wording.
@@ -775,42 +838,30 @@ window.__ModuleLoader__.load({
         }
       }, [getSessions, getUiWorkspace, view?.newSessionId])
 
-      if (view === undefined || view === null) {
-        return h(
-          'div',
-          { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
-          h('style', { key: 'dsh-handoff-styles' }, styles),
-          h(
-            'div',
-            { className: 'dsh-handoff-bar dsh-handoff-bar-muted', title: t('noData') },
-            h('span', { className: 'dsh-handoff-pip dsh-handoff-pip-muted', 'aria-hidden': 'true' }),
-            h('span', { className: 'dsh-handoff-title' }, t('title')),
-          ),
-        )
-      }
-
       return h(
         'div',
         { className: 'dsh-handoff-root', 'data-session-id': sessionId, ref: rootRef },
         h('style', { key: 'dsh-handoff-styles' }, styles),
-        h(FillProgress, { form: props.form, view, t }),
-        open &&
-          h(
-            'div',
-            {
-              className: 'dsh-handoff-pop',
-              role: 'dialog',
-              'aria-label': t('aria'),
-              style: { '--handoff-accent': accent },
-            },
+        !waiting && open &&
+           h(
+             'div',
+             {
+               className: 'dsh-handoff-pop',
+               id: panelId,
+               role: 'dialog',
+               'aria-label': t('aria'),
+               'aria-labelledby': panelTitleId,
+               'aria-modal': 'false',
+               style: { '--handoff-accent': accent },
+             },
             h(
               'div',
               { className: 'dsh-handoff-pop-head' },
               h(
                 'div',
                 { className: 'dsh-handoff-pop-title' },
-                h('strong', null, t('title')),
-                h('span', null, t('subtitle')),
+                 h('strong', { id: panelTitleId }, t('title')),
+                h('span', null, pressureLabel || t('subtitle')),
               ),
               h(
                 'button',
@@ -823,19 +874,43 @@ window.__ModuleLoader__.load({
                 '×',
               ),
             ),
-            h(
-              'div',
-              { className: 'dsh-handoff-status', style: { background: `color-mix(in srgb, ${accent} 9%, transparent)`, borderColor: `color-mix(in srgb, ${accent} 22%, transparent)` } },
+             h(
+               'div',
+               { className: 'dsh-handoff-status', style: { background: `color-mix(in srgb, ${accent} 9%, transparent)`, borderColor: `color-mix(in srgb, ${accent} 22%, transparent)` } },
               h('span', { className: 'dsh-handoff-dot', style: { background: accent } }),
               h(
                 'div',
                 { className: 'dsh-handoff-status-copy' },
                 h('strong', { style: { color: accent } }, statusLabel),
-                h('p', { role: 'status' }, description),
-              ),
-            ),
-            h(
-              'div',
+                 h('p', { role: 'status' }, description),
+               ),
+             ),
+             h(
+               'div',
+               { className: 'dsh-handoff-session-toggle' },
+               h(
+                 'label',
+                 { className: 'dsh-handoff-session-toggle-label' },
+                 h('span', null,
+                   h('strong', null, t('sessionEnabled')),
+                   h('small', null, t('sessionEnabledHint')),
+                 ),
+                 h('input', {
+                   ref: toggleRef,
+                   type: 'checkbox',
+                   role: 'switch',
+                   checked: sessionEnabled,
+                   'aria-checked': sessionEnabled,
+                   disabled: !toggleReady || toggleBusy,
+                   onChange: toggleSession,
+                 }),
+               ),
+               h('p', { className: 'dsh-handoff-toggle-status', role: 'status' },
+                 toggleStatus ? t(toggleStatus) : !toggleReady ? t('sessionToggleUnavailable') : ''),
+             ),
+             sessionEnabled && h(FillProgress, { saved, view, t }),
+             h(
+               'div',
               { className: 'dsh-handoff-metrics' },
               ...rows.map((metric) =>
                 h(MetricBar, { key: metric.id, id: metric.id, metric, view, t }),
@@ -971,7 +1046,7 @@ window.__ModuleLoader__.load({
                   className: 'dsh-handoff-button dsh-handoff-button-primary',
                    style: manual && !succeeded
                     ? { background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)' }
-                    : { background: accent },
+                    : { background: LEVEL_COLOR[level] },
                   onClick: canOpen ? openNewSession : requestHandoff,
                   disabled: !canOpen && !canRequestHandoff,
                   title: canOpen ? undefined : inputWarning,
@@ -987,22 +1062,20 @@ window.__ModuleLoader__.load({
           'button',
           {
             type: 'button',
-            className: 'dsh-handoff-bar',
-            'data-level': succeeded ? 'done' : pending ? 'pending' : level,
-            'aria-expanded': open ? 'true' : 'false',
-            'aria-label': canOpen
-              ? t('openNew')
-              : `${t('title')} · ${statusLabel} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
-            title: canOpen
-              ? `${t('openNew')} · ${view.newSessionId}`
-              : `${statusLabel} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`,
+            className: 'dsh-handoff-bar dsh-handoff-icon-trigger',
+            'data-level': ringLevel,
+            disabled: waiting,
+            'aria-expanded': !waiting && open ? 'true' : 'false',
+            'aria-controls': panelId,
+            'aria-label': triggerLabel,
+            title: canOpen ? `${triggerLabel} · ${view.newSessionId}` : triggerLabel,
             style: { color: accent },
             onClick: canOpen ? openNewSession : () => setOpen(!open),
           },
           (() => {
             const ringRadius = 5
             const ringLength = 2 * Math.PI * ringRadius
-            const ringRatio = Math.max(0, Math.min(1, Number(view?.ratio) || 0))
+            const ringRatio = Math.min(1, peak?.ratio ?? 0)
             return h(
               'svg',
               {
@@ -1010,7 +1083,7 @@ window.__ModuleLoader__.load({
                 width: 14,
                 height: 14,
                 viewBox: '0 0 14 14',
-                'data-level': pipLevel,
+                'data-level': ringLevel,
                 'aria-hidden': 'true',
               },
               h('circle', {
@@ -1018,7 +1091,7 @@ window.__ModuleLoader__.load({
                 cy: 7,
                 r: ringRadius,
                 fill: 'none',
-                stroke: 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.12))',
+                stroke: waiting ? DISABLED_COLOR : 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.12))',
                 strokeWidth: 2,
               }),
               h('circle', {
@@ -1026,7 +1099,7 @@ window.__ModuleLoader__.load({
                 cy: 7,
                 r: ringRadius,
                 fill: 'none',
-                stroke: pipColor,
+                stroke: accent,
                 strokeWidth: 2,
                 strokeLinecap: 'round',
                 strokeDasharray: `${Math.round(ringRatio * ringLength * 100) / 100} ${ringLength}`,
@@ -1034,8 +1107,6 @@ window.__ModuleLoader__.load({
               }),
             )
           })(),
-          h('span', { className: 'dsh-handoff-title' }, canOpen ? t('openNew') : t('title')),
-          !canOpen && h('span', { className: 'dsh-handoff-pct' }, pct(ratio)),
         ),
       )
     }
@@ -1044,7 +1115,7 @@ window.__ModuleLoader__.load({
         position: relative;
         display: inline-flex;
         align-items: center;
-        margin-left: auto;
+         margin: 0;
         width: auto;
         min-height: 0;
         font-family: inherit;
@@ -1052,18 +1123,22 @@ window.__ModuleLoader__.load({
       }
       .dsh-handoff-fill-progress {
         color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px;
-        margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap;
+         display: block; margin: 0 0 12px; padding: 8px 10px;
+         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1)); border-radius: 9px;
+         font-variant-numeric: tabular-nums; white-space: nowrap;
       }
       .dsh-handoff-fill-progress[role=progressbar] {
         background: linear-gradient(to right, currentColor var(--fill-progress), var(--dsw-alias-bg-layer-2) 0) bottom / 100% 2px no-repeat;
       }
       .dsh-handoff-bar {
         display: inline-flex;
-        align-items: center;
-        width: auto;
-        min-height: 18px;
-        margin: 0;
-        padding: 0 4px;
+         align-items: center;
+         justify-content: center;
+         width: auto;
+         min-width: 28px;
+         min-height: 28px;
+         margin: 0;
+         padding: 4px;
         border: 0;
         border-radius: 5px;
         background: transparent;
@@ -1079,55 +1154,25 @@ window.__ModuleLoader__.load({
         outline: 2px solid var(--dsw-static-blue-500, #2563eb);
         outline-offset: 1px;
       }
-      .dsh-handoff-bar-muted { cursor: default; opacity: .55; }
-      .dsh-handoff-title {
-        font-size: 12px;
-        font-weight: 500;
-        line-height: 18px;
-        white-space: nowrap;
-      }
-      .dsh-handoff-pip {
-        display: inline-block;
-        flex: 0 0 auto;
-        width: 6px;
-        height: 6px;
-        margin-right: 6px;
-        border-radius: 999px;
-        background: var(--dsw-alias-state-success-primary, #16a34a);
-      }
-      .dsh-handoff-ring {
-        flex: 0 0 auto;
-        margin-right: 5px;
-      }
+      .dsh-handoff-bar:disabled { cursor: default; opacity: .55; }
+      .dsh-handoff-ring { flex: 0 0 auto; }
       .dsh-handoff-ring[data-level="required"],
       .dsh-handoff-ring[data-level="pending"] {
-        animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
+         animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
       }
-      .dsh-handoff-pct {
-        margin-left: 5px;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55));
-        font-size: 10px;
-        line-height: 18px;
-        font-variant-numeric: tabular-nums;
-      }
-      .dsh-handoff-pip[data-level="required"],
-      .dsh-handoff-pip[data-level="pending"] {
-        animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
-      }
+      .dsh-handoff-ring[data-level="disabled"] { opacity: .65; }
       @keyframes dsh-handoff-pulse {
         0%, 100% { opacity: 1; }
         50% { opacity: .55; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .dsh-handoff-pip,
         .dsh-handoff-ring { animation: none !important; }
       }
-      .dsh-handoff-pip-muted { background: var(--dsw-alias-label-tertiary, rgba(0,0,0,.28)); }
       .dsh-handoff-pop {
         position: absolute;
-        right: 0;
-        bottom: calc(100% + 6px);
-        left: auto;
+         right: auto;
+         bottom: calc(100% + 6px);
+         left: 0;
         width: min(360px, calc(100vw - 24px));
         z-index: 40;
         max-height: min(62vh, 560px);
@@ -1182,11 +1227,40 @@ window.__ModuleLoader__.load({
       .dsh-handoff-status-copy { display: flex; flex-direction: column; gap: 3px; }
       .dsh-handoff-status-copy strong { font-size: 12px; }
       .dsh-handoff-status-copy p {
-        margin: 0;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65));
-        font-size: 11px;
-        line-height: 1.5;
+         margin: 0;
+         color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65));
+         font-size: 11px;
+         line-height: 1.5;
+       }
+      .dsh-handoff-session-toggle {
+         margin-bottom: 12px;
+         padding: 9px 10px;
+         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1));
+         border-radius: 9px;
       }
+      .dsh-handoff-session-toggle-label {
+         display: flex; align-items: center; justify-content: space-between; gap: 12px;
+         cursor: pointer;
+      }
+      .dsh-handoff-session-toggle-label > span { display: flex; flex-direction: column; gap: 2px; }
+      .dsh-handoff-session-toggle-label strong { font-size: 11px; }
+      .dsh-handoff-session-toggle-label small,
+      .dsh-handoff-toggle-status {
+         color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55)); font-size: 10px; line-height: 1.5;
+      }
+      .dsh-handoff-session-toggle-label input {
+         appearance: none; padding: 3px; border: 0; flex: none; width: 36px; height: 22px;
+         border-radius: 20px; background: var(--dsw-alias-state-idle-primary, rgba(0,0,0,.2));
+         cursor: pointer;
+      }
+      .dsh-handoff-session-toggle-label input::before {
+         content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
+         background: var(--dsw-alias-bg-base, #fff); transition: transform .16s ease;
+      }
+      .dsh-handoff-session-toggle-label input:checked { background: var(--dsw-alias-brand-primary); }
+      .dsh-handoff-session-toggle-label input:checked::before { transform: translateX(14px); }
+      .dsh-handoff-session-toggle-label input:disabled { cursor: default; opacity: .55; }
+      .dsh-handoff-toggle-status { margin: 5px 0 0; }
       .dsh-handoff-metrics { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
       .dsh-handoff-mode {
         display: flex;
@@ -1387,16 +1461,17 @@ window.__ModuleLoader__.load({
         }
 
         try {
-          ctx.slots.inject('conversation.composer.dock', () =>
+          ctx.slots.inject('conversation.input.left', () =>
             ctx.slots.register(
               {
-                name: 'conversation.composer.dock',
+                name: 'conversation.input.left',
                 id: 'session-handoff',
-                order: 2,
+                order: 0,
               },
               (props) =>
                 h(HandoffStrip, {
                   ...props,
+                  key: props.sessionId,
                   t,
                   form: serviceOf(ctx, 'configForms')?.get?.('session-handoff'),
                   getUiWorkspace: () => serviceOf(ctx, 'uiWorkspace'),
@@ -1405,7 +1480,7 @@ window.__ModuleLoader__.load({
             ),
           )
         } catch (error) {
-          ctx.logger?.warn?.(`session-handoff ui: composer dock unavailable (${String(error)}); the strip stays hidden`)
+          ctx.logger?.warn?.(`session-handoff ui: conversation.input.left unavailable (${String(error)}); the icon stays hidden`)
         }
       },
     }

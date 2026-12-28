@@ -51,6 +51,8 @@ const DEFAULTS = Object.freeze({
   sessionFillEnabled: false,
   sessionFillThreshold: 20,
   sessionFillSubagents: false,
+  // Client-owned per-session opt-out. An empty list keeps the plugin enabled.
+  disabledSessionIds: [],
   contentRedactionEnabled: false,
   handoffDir: '.dsh/handoffs',
   language: 'zh',
@@ -107,6 +109,7 @@ async function loadConfigSchema() {
     sessionFillEnabled: Schema.boolean(),
     sessionFillThreshold: Schema.natural().min(1).max(MAX_FILL_STEPS),
     sessionFillSubagents: Schema.boolean(),
+    disabledSessionIds: Schema.array(Schema.string()).hidden(),
     contentRedactionEnabled: Schema.boolean(),
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
     language: Schema.union(['zh', 'en']),
@@ -249,6 +252,9 @@ function normalizeConfig(raw) {
   const coldCacheBoost = clamp(finite(input.coldCacheBoost, DEFAULTS.coldCacheBoost), 0, 4)
   const target = input.sessionFillThreshold ?? DEFAULTS.sessionFillThreshold
   const validTarget = Number.isSafeInteger(target) && target >= 1 && target <= MAX_FILL_STEPS
+  const disabledSessionIds = Array.isArray(input.disabledSessionIds)
+    ? [...new Set(input.disabledSessionIds.filter(id => typeof id === 'string' && id !== ''))]
+    : []
   const subagentMode = SUBAGENT_MODES.has(String(input.subagents ?? '').toLowerCase())
     ? String(input.subagents).toLowerCase()
     : DEFAULTS.subagents
@@ -266,6 +272,7 @@ function normalizeConfig(raw) {
     sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
     sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
     sessionFillSubagents: input.sessionFillSubagents === true,
+    disabledSessionIds,
     contentRedactionEnabled: input.contentRedactionEnabled === true,
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
     language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
@@ -358,6 +365,11 @@ function hasPendingHandoff(state) {
   return Array.isArray(state.handoffPending) ? state.handoffPending.length > 0 : Boolean(state.handoffPending)
 }
 
+function sessionEnabled(config, session) {
+  const id = typeof session?.id === 'string' ? session.id : ''
+  return id === '' || !config.disabledSessionIds.includes(id)
+}
+
 // Do not grant a general-purpose program just because it mentions the handoff tool.
 function handoffProgram(code) {
   if (typeof code !== 'string') return false
@@ -371,8 +383,8 @@ function handoffProgram(code) {
   }
 }
 
-function pressureText(state, config, limit) {
-  if (!state || !config.autoHandoff || state.handoffSucceeded || hasPendingHandoff(state)) return ''
+function pressureText(state, config, limit, session) {
+  if (!state || !sessionEnabled(config, session) || !config.autoHandoff || state.handoffSucceeded || hasPendingHandoff(state)) return ''
   const assessment = limit ?? assess(state, config)
   if (assessment.level === 'normal') return ''
   return `<session-pressure>\nlevel: required\nreason: ${assessment.reason}\naction: Stop all work. Call only session_handoff with a self-contained summary and nextPrompt. If using run_code, use exactly: await tools.session_handoff({"summary":"...","nextPrompt":"..."}) with JSON arguments.\n</session-pressure>`
@@ -1883,7 +1895,7 @@ export async function apply(ctx, rawConfig) {
     function required(session, entering = false) {
       if (!eligible(session)) return
       const config = getConfig()
-      if (!config.autoHandoff) {
+      if (!config.autoHandoff || !sessionEnabled(config, session)) {
         wrapUp.delete(session.id)
         return
       }
@@ -2037,6 +2049,7 @@ export async function apply(ctx, rawConfig) {
       install('handoff tool gate', () => ctx.tools.guard(exec => {
         const session = exec.agent?.session
         if (!eligible(session)) return
+        if (exec.name === TOOL_NAME && !sessionEnabled(getConfig(), session)) return 'Session handoff is disabled for this Session.'
         if (blocked(session)) return 'This Session is handing off or has already handed off. Stop here.'
         if (!required(session) || exec.name === TOOL_NAME) return
         if (exec.name === 'run_code' && handoffProgram(exec.arguments?.code)) return
@@ -2058,7 +2071,7 @@ export async function apply(ctx, rawConfig) {
       text: (context) => {
         const session = context?.session ?? context?.agent?.session ?? context?.scope?.session
         if (!eligible(session) || fill?.active(session) || blocked(session)) return ''
-        return pressureText(getPressureState(session), getConfig(), wrapUp.get(session.id))
+        return pressureText(getPressureState(session), getConfig(), wrapUp.get(session.id), session)
       },
     }))
     async function archiveWhenIdle(agent, sourceSeq) {
@@ -2101,6 +2114,7 @@ export async function apply(ctx, rawConfig) {
 
     async function runHandoff(agent, args, exec) {
       const { session } = agent
+      if (!sessionEnabled(getConfig(), session)) throw new Error('Session handoff is disabled for this Session.')
       const limit = exec.limit ?? required(session)
       if (isChildSession(session)) return handoffChild(agent, args, exec, limit)
       const live = typeof agent.cancel === 'function' && typeof agent.whenIdle === 'function'

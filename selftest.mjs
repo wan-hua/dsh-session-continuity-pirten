@@ -28,6 +28,9 @@ if (Config === undefined) {
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
 } else {
   const fields = Config({})
+  assert.equal(Config.dict.disabledSessionIds.meta.hidden, true)
+  assert.deepEqual(fields.disabledSessionIds.get(), [])
+  assert.deepEqual(Config({ disabledSessionIds: ['session-a', 'session-a'] }).disabledSessionIds.get(), ['session-a', 'session-a'])
   assert.equal(fields.outputTokensEnabled.get(), true)
   assert.equal(fields.outputTokensThreshold.get(), 60000)
   for (const outputTokensThreshold of [0, -1, 1.5, '60000']) {
@@ -337,7 +340,7 @@ const ctx = {
 }
 
 // Model the Loader's stable field handles, including on Hosts without the schema peer.
-const settings = { ...defaults }
+const settings = { ...defaults, disabledSessionIds: [] }
 await apply(ctx, Object.fromEntries(Object.keys(settings).map(key => [key, { get: () => settings[key] }])))
 function updateSettings(changes) {
   Object.assign(settings, changes)
@@ -552,6 +555,18 @@ assert.equal(readPressure(), pressure)
   state.handoffSucceeded = true
   assert.equal(readPressure(), '')
   Object.assign(state, saved)
+  state.step = 900
+  updateSettings({ disabledSessionIds: [session.id] })
+  assert.equal(readPressure(), '', 'a disabled Session must not receive automatic pressure prompts')
+  const guard = toolGuards.at(-1)
+  assert.equal(guard({ agent: { session }, name: 'bash' }), undefined, 'turning off handoff must not block ordinary tools')
+  assert.match(guard({ agent: { session }, name: 'session_handoff' }), /disabled/)
+  const manual = await command.handler({ agent: { session }, rawInput: '' })
+  assert.equal(manual.kind, 'error')
+  assert.match(manual.text, /disabled/)
+  updateSettings({ disabledSessionIds: [] })
+  assert.match(readPressure(), /level: required/, 're-enabling restores the current threshold')
+  state.step = saved.step
 }
 
 

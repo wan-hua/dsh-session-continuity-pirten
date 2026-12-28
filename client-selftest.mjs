@@ -94,7 +94,7 @@ const ctx = {
   },
   slots: {
     inject(name, factory) {
-      if (name !== 'conversation.composer.dock') throw new Error(`unexpected slot: ${name}`)
+      if (name !== 'conversation.input.left') throw new Error(`unexpected slot: ${name}`)
       factory()
     },
     register(options, component) {
@@ -108,8 +108,8 @@ moduleFace.apply(ctx)
 
 if (registration === undefined) throw new Error('no slot registration')
 if (registration.options.id !== 'session-handoff') throw new Error('unexpected slot id')
-if (registration.options.name !== 'conversation.composer.dock') throw new Error('unexpected slot name')
-if (registration.options.order !== 2) throw new Error('unexpected slot order')
+if (registration.options.name !== 'conversation.input.left') throw new Error('unexpected slot name')
+if (registration.options.order !== 0) throw new Error('unexpected slot order')
 if (typeof registration.component !== 'function') throw new Error('slot component is not a function')
 
 const view = {
@@ -148,7 +148,7 @@ function render(props) {
   })
 }
 
-// Collapsed strip: four-character label only, no icon, badge, or meta row.
+// Collapsed strip: one status icon, with no standalone fill text in the dock.
 const collapsed = render({})
 if (collapsed === undefined) throw new Error('collapsed render returned nothing')
 const collapsedText = JSON.stringify(collapsed)
@@ -156,14 +156,13 @@ if (!collapsedText.includes('dsh-handoff-root')) {
   console.error(collapsedText.slice(0, 1200))
   throw new Error('collapsed render missing root class')
 }
-if (!collapsedText.includes('dsh-handoff-title')) throw new Error('collapsed render missing title')
-if (collapsedText.includes('"dsh-handoff-mark"')) throw new Error('collapsed render must not contain an icon')
+if (!collapsedText.includes('dsh-handoff-icon-trigger')) throw new Error('collapsed render missing icon trigger')
+if (!collapsedText.includes('"dsh-handoff-ring"')) throw new Error('collapsed render missing status icon')
 if (collapsedText.includes('dsh-handoff-badge')) throw new Error('collapsed render must not contain a badge')
 if (collapsedText.includes('"dsh-handoff-meta"')) throw new Error('collapsed render must not contain a meta row')
+if (collapsedText.includes('会话填充')) throw new Error('collapsed render must not contain standalone fill text')
 
-// The collapsed strip carries a small status pip left of the title, coloured by
-// the current pressure level (green healthy / blue watch / amber recommended /
-// red urgent, plus pending and done).
+// The ring is the only visible child of the collapsed button.
 function findRing(node) {
   if (node === null || typeof node !== 'object') return undefined
   const className = node.props?.className
@@ -186,7 +185,7 @@ const ringCircles = Array.isArray(collapsedRing.props.children) ? collapsedRing.
 if (ringCircles.length !== 2) throw new Error('usage ring must carry track and progress circles')
 if (typeof ringCircles[1]?.props?.stroke !== 'string') throw new Error('usage ring missing progress colour')
 if (typeof ringCircles[1]?.props?.strokeDasharray !== 'string') throw new Error('usage ring missing progress arc')
-if (!collapsedText.includes('dsh-handoff-pct') || !collapsedText.includes('62%')) throw new Error('collapsed render missing context percentage')
+if (!collapsedText.includes('62%')) throw new Error('icon tooltip missing context percentage')
 
 const normalRing = findRing(render({ useProjection: () => ({ ...view, level: 'normal' }) }))
 if (normalRing?.props['data-level'] !== 'normal') throw new Error('normal status must use the normal ring')
@@ -199,11 +198,8 @@ if (doneRing?.props['data-level'] !== 'done') throw new Error('completed handoff
 // Only the normal and required threshold states remain in the UI.
 assert.match(source, /normal: '正常'/)
 assert.match(source, /required: '必须交接'/)
-assert.ok(source.includes("const LEVEL_COLOR = {\n      normal:") && source.includes("      required: 'var(--dsw-alias-state-error-primary"))
 assert.doesNotMatch(source.replace('`${id}Urgent`', ''), /\b(?:watch|soft|urgent|recommended|concludeTurn)\b/i)
 
-// The label itself is always tinted with the level colour, never a neutral
-// fallback that can render near-black on the dock.
 function findBar(node) {
   if (node === null || typeof node !== 'object') return undefined
   const className = node.props?.className
@@ -217,9 +213,22 @@ function findBar(node) {
 }
 const collapsedBar = findBar(collapsed)
 if (collapsedBar === undefined) throw new Error('collapsed render missing label button')
+assert.equal(collapsedBar.props.children, collapsedRing)
+assert.match(collapsedBar.props.title, /会话交接/)
 if (typeof collapsedBar.props.style?.color !== 'string') throw new Error('label must carry a level colour')
 if (collapsedBar.props.style.color.includes('label-secondary')) {
   throw new Error('label must not fall back to the neutral secondary colour')
+}
+
+function assertPressure(panel, percent, color) {
+  const { r, strokeDasharray, stroke } = findRing(panel).props.children[1].props
+  assert.ok(Math.abs(parseFloat(strokeDasharray) - 2 * Math.PI * r * percent / 100) < 0.01, `expected ${percent}% arc, got ${strokeDasharray}`)
+  if (color) assert.match(stroke, new RegExp(`state-${color}-primary`))
+}
+assertPressure(collapsed, 100, 'error') // 162000 / 160000 must not wrap around.
+for (const [percent, color] of [[49.9, 'idle'], [50, 'success'], [69.9, 'success'], [70, 'warn'], [89.9, 'warn'], [90, 'error']]) {
+  const metrics = [{ id: 'steps', enabled: true, value: percent * 10, threshold: 1000 }]
+  assertPressure(render({ useProjection: () => ({ ...view, level: 'normal', metrics }) }), percent, color)
 }
 
 // Expanded popover (open=true, sent=false, preset=ptc).
@@ -236,6 +245,8 @@ if (!expandedText.includes('dsh-handoff-metric')) throw new Error('expanded rend
 if (!expandedText.includes('dsh-handoff-actions')) throw new Error('expanded render missing actions')
 if (!expandedText.includes('dsh-handoff-mode-select')) throw new Error('expanded render missing mode picker')
 if (!expandedText.includes('下个会话模型')) throw new Error('expanded render missing model picker')
+if (!expandedText.includes('启用本会话插件')) throw new Error('expanded render missing session toggle')
+if (!expandedText.includes('当前设置不可写')) throw new Error('expanded render missing read-only toggle feedback')
 
 // The chosen mode must reach the draft prompt as an explicit agentPreset id.
 function findPrimary(node) {
@@ -257,6 +268,85 @@ if (typeof draft !== 'string' || !draft.includes('agentPreset: "ptc"')) {
 if (!draft.includes('把 model 设为 "deepseek/deepseek-chat"')) {
   throw new Error(`handoff draft did not carry the chosen model: ${String(draft)}`)
 }
+
+// The session toggle persists only the current Session id and leaves another
+// Session enabled by default.
+function findSwitch(node) {
+  if (node === null || typeof node !== 'object') return undefined
+  if (node.props?.role === 'switch') return node
+  const children = node.props?.children ?? node.children
+  for (const child of Array.isArray(children) ? children : [children]) {
+    const found = findSwitch(child)
+    if (found !== undefined) return found
+  }
+  return undefined
+}
+let sessionSnapshot = { status: 'ready', writable: true, revision: 4, value: { disabledSessionIds: [] } }
+const sessionWrites = []
+const sessionForm = {
+  getSnapshot: () => sessionSnapshot,
+  mutate: async (ops, revision) => {
+    sessionWrites.push([ops, revision])
+    if (revision !== sessionSnapshot.revision) return false
+    sessionSnapshot = { ...sessionSnapshot, revision: revision + 1, value: { disabledSessionIds: ops[0].value } }
+    return true
+  },
+}
+ctx.configForms = { get(id) { assert.equal(id, 'session-handoff'); return sessionForm } }
+function sessionPanel(sessionId) {
+  stateQueue.push(true)
+  return render({ sessionId })
+}
+const sessionSwitch = findSwitch(sessionPanel('session-a'))
+if (sessionSwitch?.props.checked !== true) throw new Error('new Session must enable the plugin by default')
+await sessionSwitch.props.onChange()
+assert.deepEqual(sessionWrites[0], [[{ op: 'set', path: ['disabledSessionIds'], value: ['session-a'] }], 4])
+const disabledPanel = sessionPanel('session-a')
+if (findSwitch(disabledPanel)?.props.checked !== false) throw new Error('disabled Session toggle did not persist')
+if (!JSON.stringify(disabledPanel).includes('本会话已关闭')) throw new Error('disabled Session status missing')
+assert.equal(findPrimary(disabledPanel).props.disabled, true)
+assert.equal(findRing(disabledPanel).props['data-level'], 'disabled')
+assert.match(findRing(disabledPanel).props.children[1].props.stroke, /label-tertiary/)
+const otherPanel = sessionPanel('session-b')
+if (findSwitch(otherPanel)?.props.checked !== true) throw new Error('disabling one Session changed another Session')
+await findSwitch(otherPanel).props.onChange()
+assert.deepEqual(sessionSnapshot.value.disabledSessionIds, ['session-a', 'session-b'])
+await findSwitch(sessionPanel('session-a')).props.onChange()
+assert.deepEqual(sessionSnapshot.value.disabledSessionIds, ['session-b'])
+assert.equal(findSwitch(sessionPanel('session-a')).props.checked, true)
+assert.equal(findSwitch(sessionPanel('session-b')).props.checked, false)
+await findSwitch(sessionPanel('session-b')).props.onChange()
+assert.deepEqual(sessionSnapshot.value.disabledSessionIds, [])
+
+// The opt-out can land between scheduling and actually opening the next session.
+{
+  const originalEffect = React.useEffect
+  const originalTimeout = globalThis.setTimeout
+  const opened = []
+  const pending = []
+  try {
+    ctx.uiWorkspace = { openSession: id => opened.push(id) }
+    React.useEffect = effect => effect()
+    globalThis.setTimeout = callback => pending.push(callback)
+    for (const sessionId of ['session-a', 'session-b']) {
+      render({ sessionId, useProjection: () => ({ ...view, handoffSucceeded: true, newSessionId: `${sessionId}-next` }) })
+    }
+    assert.equal(pending.length, 2)
+    sessionSnapshot = { ...sessionSnapshot, value: { disabledSessionIds: ['session-a'] } }
+    for (const callback of pending) callback()
+    assert.deepEqual(opened, ['session-b-next'])
+  } finally {
+    React.useEffect = originalEffect
+    globalThis.setTimeout = originalTimeout
+    delete ctx.uiWorkspace
+  }
+}
+sessionSnapshot = { ...sessionSnapshot, value: {} }
+const oldHostSwitch = findSwitch(sessionPanel('session-a'))
+assert.equal(oldHostSwitch.props.disabled, true)
+await oldHostSwitch.props.onChange()
+assert.equal(sessionWrites.length, 4, 'Hosts without the opt-out field cannot save the switch')
+delete ctx.configForms
 
 // A manual handoff must not replace unsent input or submit its attachments.
 for (const input of [
@@ -301,6 +391,36 @@ assert.ok(findByText(mixed, '62%'))
 assert.ok(findByText(mixed, ' / 900'))
 assert.ok(findByText(mixed, ' / 85%'))
 assert.ok(findByText(mixed, '27000'))
+assertPressure(mixed, 70, 'warn')
+assert.match(findBar(mixed).props.title, /会话压力 70% · 轮数/)
+
+// Cold-cache pressure uses the Host metric, not the raw context shown to the user.
+{
+  const metrics = off('turns', 'contextTokens').map(row => row.id === 'context' ? { ...row, value: 0.72, threshold: 0.8 } : row)
+  let prompt
+  stateQueue.push(true)
+  const panel = render({
+    useProjection: () => ({ ...view, level: 'normal', metrics, handoffPrompt: 'raw {pct}' }),
+    inputActions: { setDraft(value) { prompt = value }, submit() {} },
+  })
+  assertPressure(panel, 90, 'error')
+  assert.match(findBar(panel).props.title, /会话压力 90% · 上下文.*上下文 62%/)
+  assert.ok(findByText(panel, '上下文 · 缓存修正后 72%'))
+  assert.ok(findByText(panel, '压力偏高'))
+  assert.ok(findByText(panel, '尚未达到交接阈值。'))
+  assert.ok(findByText(panel, '62%'))
+  findPrimary(panel).props.onClick()
+  assert.match(prompt, /^raw 62%/)
+  function fills(node) {
+    if (!node?.props) return []
+    if (node.props.className === 'dsh-handoff-fill') return [node.props.style]
+    return [node.props.children].flat().flatMap(fills)
+  }
+  assert.deepEqual(fills(panel).map(({ width, background }) => [width, background.match(/state-\w+-primary/)[0]]), [
+    ['58%', 'state-success-primary'], ['90%', 'state-error-primary'], ['45%', 'state-idle-primary'],
+  ])
+}
+
 // Status is a single projection-level normal/required value.
 for (const [turn, level, message] of [
   [1, 'normal', /尚未达到交接阈值/],
@@ -320,6 +440,8 @@ const manual = render({
 assert.ok(findByText(manual, '仅手动交接'))
 assert.match(JSON.stringify(manual), /自动阈值交接已关闭/)
 assert.doesNotMatch(JSON.stringify(manual), /"className":"dsh-handoff-track"/)
+assertPressure(manual, 0)
+assert.doesNotMatch(findBar(manual).props.title, /会话压力 \d+%/)
 assert.equal(findPrimary(manual).props.disabled, false)
 findPrimary(manual).props.onClick()
 assert.equal(submitted, true)
@@ -396,13 +518,21 @@ if (!JSON.stringify(succeeded).includes('dsh-handoff-root')) throw new Error('su
 
 // No projection yet.
 const waiting = render({ useProjection: () => undefined })
-if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error('waiting render failed')
+assert.equal(findBar(waiting).props.disabled, true)
+assert.equal(findBar(waiting).props.children, findRing(waiting))
+assert.equal(findRing(waiting).props['data-level'], 'loading')
+assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
 
 // Only this session's own steps contribute, even when the pressure step count includes inherited history.
 {
-  const progress = (overrides = {}) => render({ useProjection: () => ({ ...view, fillEnabled: true, fillScope: 'main',
-    fillThreshold: 20, fillStep: 1, fillSubagents: false, ...overrides }) })
-  assert.doesNotMatch(collapsedText, /会话填充/)
+  const fillView = { ...view, fillEnabled: true, fillScope: 'main', fillThreshold: 20, fillStep: 1, fillSubagents: false }
+  const progress = (overrides = {}) => {
+    stateQueue.push(true)
+    return render({ useProjection: () => ({ ...fillView, ...overrides }) })
+  }
+  const collapsedFill = render({ useProjection: () => fillView })
+  assert.equal(findBar(collapsedFill).props.children, findRing(collapsedFill))
+  assert.doesNotMatch(JSON.stringify(collapsedFill), /会话填充/)
   assert.doesNotMatch(JSON.stringify(progress({ fillEnabled: false })), /会话填充/)
   assert.doesNotMatch(JSON.stringify(progress({ fillScope: null })), /会话填充/)
   assert.doesNotMatch(JSON.stringify(progress({ fillScope: 'subagent' })), /会话填充/)
@@ -420,7 +550,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(over.props['aria-valuetext'], '28 / 20')
   assert.doesNotMatch(JSON.stringify(child), /填充中/)
 
-  // Saved changes should not wait for another session event to update the dock.
+  // Saved changes should not wait for another session event to update the panel.
   let saved = { status: 'ready', value: { sessionFillEnabled: true, sessionFillThreshold: 5, sessionFillSubagents: true } }
   ctx.configForms = { get: () => ({ getSnapshot: () => saved }) }
   assert.ok(findByText(progress({ fillEnabled: false, fillScope: 'subagent' }), '会话填充 1 / 5'))

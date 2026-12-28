@@ -65,6 +65,8 @@ export function installContentRedaction(ctx, getConfig) {
     function forAdapter(options, adapter) {
       const request = original.call(this, options, adapter)
       if (!release || this.adapters !== llm.adapters || adapter?.constructor?.name !== 'PiAiAdapter') return request
+      const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : ''
+      if (sessionId !== '' && getConfig().disabledSessionIds?.includes?.(sessionId)) return request
       try {
         const system = typeof request.system === 'string' ? redactText(request.system) : request.system
         const messages = request.messages.map(message => {

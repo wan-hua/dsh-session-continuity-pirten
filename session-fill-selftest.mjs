@@ -5,12 +5,16 @@ const user = { id: 'user', source: { kind: 'user' } }
 const runtime = { id: 'context', source: { kind: 'runtime-context' } }
 
 function fixture() {
-  const config = { sessionFillEnabled: true, sessionFillThreshold: 3, sessionFillSubagents: false }
+  const config = { sessionFillEnabled: true, sessionFillThreshold: 3, sessionFillSubagents: false, disabledSessionIds: [] }
   const state = { turn: 1, fillScope: 'main', fillReady: true, fillStep: 1 }
   const hooks = new Map()
   const ctx = { on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) } }
   const scoped = new Map()
-  const emit = (name, ...args) => (scoped.get(name) ?? hooks.get(name))?.(...args)
+  const emit = (name, ...args) => {
+    const local = scoped.get(name)
+    if (local && name !== 'agent/pre-step') hooks.get(name)?.(...args)
+    return (local ?? hooks.get(name))?.(...args)
+  }
   const tools = {
     register(tool) { this.tool = tool; return () => delete this.tool },
     restrict(filter) { this.filter = filter; return () => delete this.filter },
@@ -29,7 +33,7 @@ function fixture() {
   const scope = { tools, on(name, fn) { scoped.set(name, fn); return () => scoped.delete(name) } }
   const calls = []
   const agent = {
-    session: {}, ctx: scope, inbox,
+    session: { id: 'session-fill-test' }, ctx: scope, inbox, status: 'running',
     inject(message) { calls.push(['inject', message]); inbox.nextStep.push(message) },
     wake() { calls.push(['wake']) },
     steer(message) { calls.push(['steer', message]); inbox.nextStep.push(message) },
@@ -38,6 +42,21 @@ function fixture() {
   const payload = { agent, turn: 1, signal: controller.signal }
   const dispose = installSessionFill(ctx, () => config, () => state)
   const stop = () => emit('agent/turn-stopping', payload)
+  const end = (kind = 'completed') => emit('session/event', agent.session, {
+    type: 'turn/end', data: { turn: state.turn, reason: { kind } },
+  })
+  const idle = async () => {
+    await Promise.resolve() // AgentLoop awaits turn() before publishing idle.
+    agent.status = 'idle'
+    emit('agent/status', { agent, status: 'idle' })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const start = () => {
+    agent.status = 'running'
+    payload.turn = ++state.turn
+    state.fillReady = state.fillBlocked = false
+    emit('session/event', agent.session, { type: 'turn/start', data: { turn: state.turn } })
+  }
   const claim = () => {
     const messages = inbox.nextStep.splice(0)
     for (const message of messages) emit('agent/inbox/claimed', { ...payload, message })
@@ -45,6 +64,17 @@ function fixture() {
   }
   const enter = (messages, next = () => ({ kind: 'enter', messages: [...messages, runtime] })) =>
     emit('agent/pre-step', { ...payload, messages }, next)
+  const openFill = async step => {
+    const batch = claim()
+    assert.equal(batch.length, 1)
+    assert.equal(batch[0].role, 'user') // The inbox takes UserMessage; source identifies plugin context.
+    assert.equal(batch[0].source.kind, 'session-fill')
+    assert.ok(batch[0].content[0].text.includes(`{"step": ${step}}`), 'the prompt supplies the current step')
+    assert.deepEqual((await enter(batch)).messages, [...batch, runtime])
+    // step/start precedes tool execution; the tool call is not a natural stop.
+    state.fillStep++
+    state.fillReady = false
+  }
   const execute = (args, concludeTurn) => tools.tool.execute(args, { ...payload, concludeTurn })
   const clean = () => {
     assert.equal(dispose.active(agent.session), false)
@@ -53,11 +83,12 @@ function fixture() {
     assert.equal(tools.check, undefined)
     assert.equal(scoped.size, 0)
   }
-  return { config, state, agent, tools, inbox, calls, stop, claim, enter, execute, dispose, emit, clean, controller }
+  return { config, state, agent, tools, inbox, calls, stop, end, idle, start, claim, enter, openFill, execute, dispose, clean, controller }
 }
 
 for (const change of [
   f => { f.config.sessionFillEnabled = false }, f => { f.state.fillScope = 'subagent' },
+  f => { f.config.disabledSessionIds = [f.agent.session.id] },
   f => { f.state.handoffPending = ['handoff'] }, f => { f.state.handoffSucceeded = true },
   f => { f.inbox.nextTurn.push(user) }, f => { f.state.fillReady = false },
   f => { f.state.fillBlocked = true }, f => { f.config.sessionFillThreshold = 1 },
@@ -66,6 +97,8 @@ for (const change of [
   const f = fixture()
   change(f)
   f.stop()
+  f.end(f.controller.signal.aborted ? 'aborted' : 'completed')
+  await f.idle()
   assert.deepEqual(f.inbox.nextStep, [])
   f.clean()
 }
@@ -81,23 +114,71 @@ for (const change of [
   assert.deepEqual(f.tools.tool.parameters.required, ['step'], 'step is required by the tool schema')
   assert.equal(f.tools.tool.parameters.properties.step.type, 'integer')
   for (const step of [1, 2]) {
-    const batch = f.claim()
-    assert.equal(batch.length, 1)
-    assert.ok(batch[0].content[0].text.includes(`{"step": ${step}}`), 'the prompt supplies the current step')
-    assert.deepEqual((await f.enter(batch)).messages, [...batch, runtime])
+    await f.openFill(step)
     assert.deepEqual(f.tools.filter, { allow: [] })
     assert.ok(f.tools.check({ name: 'agent_local' }))
     assert.equal(f.tools.check({ name: 'session_fill_step' }), undefined)
     let concluded = false
     await f.execute({ step }, () => { concluded = true })
     assert.ok(concluded, 'each successful fill must return to a safe stopping boundary')
-    f.state.fillStep = step + 1
     f.stop()
     f.stop()
     if (step < 2) assert.equal(f.inbox.nextStep.length, 1, 'stopping twice cannot enqueue the same step twice')
   }
   assert.deepEqual(f.calls.map(([kind]) => kind), ['inject', 'wake', 'inject', 'wake'])
   assert.deepEqual(f.inbox.nextStep, [])
+  f.clean()
+}
+
+{
+  const f = fixture()
+  // No turn-stopping prompt: both the answer and each fill tool end their turn.
+  for (const step of [1, 2]) {
+    f.end()
+    await f.idle()
+    f.start()
+    await f.openFill(step)
+    await f.execute({ step }, () => {})
+  }
+  f.end()
+  await f.idle()
+  assert.equal(f.state.fillStep, f.config.sessionFillThreshold)
+  assert.deepEqual(f.calls.map(([kind]) => kind), ['inject', 'wake', 'inject', 'wake'])
+  assert.deepEqual(f.inbox.nextStep, [])
+  f.clean()
+}
+
+for (const reason of ['aborted', 'blocked', 'error', 'max-tokens', 'interrupted', 'forked']) {
+  const f = fixture()
+  f.end(reason)
+  await f.idle()
+  assert.deepEqual(f.calls, [], `${reason} must not restart filling`)
+  f.clean()
+}
+
+for (const change of [
+  f => f.inbox.nextTurn.push(user), f => f.inbox.nextStep.push(user),
+  f => { f.state.handoffPending = ['handoff'] }, f => { f.config.sessionFillEnabled = false },
+  f => { f.config.disabledSessionIds = [f.agent.session.id] },
+  f => f.dispose(),
+]) {
+  const f = fixture()
+  f.end()
+  change(f)
+  await f.idle()
+  assert.deepEqual(f.calls, [], 'recheck eligibility before waking an idle agent')
+  f.clean()
+}
+
+{
+  const f = fixture()
+  f.stop()
+  await f.openFill(1)
+  f.state.fillReady = true // The model returned text instead of the requested tool.
+  f.stop()
+  f.end()
+  await f.idle()
+  assert.deepEqual(f.inbox.nextStep, [], 'a noncompliant fill response must not restart filling')
   f.clean()
 }
 
@@ -117,8 +198,11 @@ for (const missing of ['inject', 'wake']) {
   await f.enter(f.claim(), () => ({ kind: 'enter', messages: [] }))
   f.clean()
   f.stop() // A duplicate notification after cleanup cannot replay the same step.
+  f.end()
+  await f.idle()
   assert.equal(f.inbox.nextStep.length, 0)
   assert.equal(f.calls.filter(([kind]) => kind === 'inject').length, 1)
+  f.start()
   f.state.fillStep = 2
   f.state.fillReady = true
   f.stop() // A genuinely new cumulative step may still be filled.
@@ -133,15 +217,13 @@ for (const stale of [false, true]) {
   const f = fixture()
   f.config.sessionFillThreshold = 5
   f.stop()
-  await f.enter(f.claim())
+  await f.openFill(1)
   let concluded = 0
   const repeat = () => f.execute({ step: 1 }, () => { concluded++ })
   await repeat()
-  f.state.fillStep++
   if (stale) {
     f.stop()
-    await f.enter(f.claim())
-    f.state.fillStep++
+    await f.openFill(2)
   }
   await assert.rejects(repeat(), stale ? 'previous step' : 'same response')
   assert.equal(concluded, 1)
@@ -155,20 +237,22 @@ for (const stale of [false, true]) {
 for (const args of [{}, { step: '1' }, { step: 0 }, { step: 1.5 }, { step: 2 }]) {
   const f = fixture()
   f.stop()
-  const batch = f.claim()
-  await f.enter(batch)
+  await f.openFill(1)
   let concluded = false
   await assert.rejects(f.execute(args, () => { concluded = true }))
   assert.equal(concluded, false, 'an invalid step must not report success')
   f.state.fillBlocked = true // Mirrors the projection after a failed tool/result.
   assert.equal((await f.enter([])).kind, 'reject', 'a failed fill is rejected before another paid step')
   f.stop()
+  f.end('blocked')
+  await f.idle()
   assert.deepEqual(f.inbox.nextStep, [], 'a failed, repeated, or stale step cannot be queued again')
   f.clean()
 }
 
 for (const change of [
   f => { f.config.sessionFillEnabled = false }, f => { f.tools.get = () => undefined },
+  f => { f.config.disabledSessionIds = [f.agent.session.id] },
   f => { f.state.fillStep++ }, f => { f.state.handoffPending = ['handoff'] },
   f => { f.state.fillReady = false }, f => f.inbox.nextStep.push(user),
 ]) {
@@ -197,15 +281,14 @@ for (const canWake of [true, false]) {
   const f = fixture()
   if (!canWake) delete f.agent.wake
   f.stop()
-  await f.enter(f.claim())
-  f.state.fillStep++
+  await f.openFill(1)
   f.state.fillBlocked = true
   f.inbox.nextTurn.push(user)
   f.inbox.hasPending = true
   f.calls.length = 0
   assert.equal((await f.enter([])).kind, 'reject', 'never retry a failed tool with a paid step')
   assert.deepEqual(f.calls, [])
-  f.emit('agent/status', { status: 'idle' })
+  await f.idle()
   assert.deepEqual(f.calls, canWake ? [['wake']] : [])
   assert.deepEqual(f.inbox.nextTurn, [user])
   f.clean()
@@ -218,8 +301,8 @@ for (const canWake of [true, false]) {
   f.controller.abort()
   await f.enter([message])
   f.inbox.nextTurn.push(message, user) // Unopened claim returned after cancellation.
-  f.emit('session/event', f.agent.session, { type: 'turn/end' })
-  await Promise.resolve()
+  f.end('aborted')
+  await f.idle()
   assert.deepEqual(f.inbox.nextTurn, [user])
   assert.deepEqual((await fixture().enter([message])).messages, [])
   f.clean()

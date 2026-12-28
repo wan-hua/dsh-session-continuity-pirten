@@ -29,7 +29,8 @@ export function isNaturalStop(data) {
 export function installSessionFill(ctx, getConfig, getState, handingOff = () => false) {
   const runs = new Map()
   // A filtered claim can close the run without advancing the session step.
-  const queuedStep = new WeakMap()
+  const lastQueued = new WeakMap()
+  const pendingEnds = new WeakMap()
   let disposed = false
 
   function close(session) {
@@ -42,15 +43,16 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
   }
 
   // A live settings change can shorten an active run, never raise its original budget.
-  function remaining(agent, turn) {
+  function remaining(agent, turn, limit = MAX_FILL_STEPS) {
     if (disposed) return
     const config = getConfig()
-    if (!config.sessionFillEnabled || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
+    if (!config.sessionFillEnabled || config.disabledSessionIds?.includes?.(String(agent.session.id)) ||
+        agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
     const { session } = agent
     const state = getState(session)
     if (!state || state.turn !== turn || state.fillBlocked || state.handoffPending?.length || state.handoffSucceeded || handingOff(session)) return
     if (state.fillScope !== 'main' && !(state.fillScope === 'subagent' && config.sessionFillSubagents)) return
-    const target = Math.min(config.sessionFillThreshold, runs.get(session)?.target ?? MAX_FILL_STEPS)
+    const target = Math.min(config.sessionFillThreshold, limit)
     const step = state.fillStep
     if (Number.isSafeInteger(step) && step > 0 && step < target) return { step, target, ready: state.fillReady }
   }
@@ -114,25 +116,30 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     return run
   }
 
-  function stopping({ agent, turn, signal }) {
+  function advance(agent, turn, ended) {
     const { session } = agent
     try {
       const active = runs.get(session)
       if (active?.phase === 'queued') return
-      const next = !signal.aborted && remaining(agent, turn)
-      if (!next || (!active && !next.ready) || queuedStep.get(session) === next.step) return close(session)
-      if (active && (active.phase !== 'done' || active.turn !== turn || next.step !== active.step + 1)) return close(session)
-      const run = active ?? start(agent, turn, next.target)
+      const previous = ended?.run ?? active
+      const next = remaining(agent, turn, previous?.target)
+      const last = lastQueued.get(session)
+      if (!next || last?.step === next.step) return close(session)
+      if (previous) {
+        if (previous.phase !== 'done' || previous.turn !== turn || next.step !== previous.step + 1) return close(session)
+      } else if (!next.ready || (ended && last?.turn === turn)) return
+      const run = active ?? start(agent, ended ? turn + 1 : turn, next.target)
       if (!run?.visible()) return close(session)
       run.step = next.step
-      run.ready = next.ready
+      // A wake from idle commits turn/start (clearing fillReady) before pre-step.
+      run.ready = ended ? false : next.ready
       run.phase = 'queued'
       run.id = randomUUID()
       const message = {
         id: run.id, role: 'user', source: { kind: SOURCE },
         content: [{ type: 'text', text: `[Session fill ${next.step}/${next.target}] Answer complete. This step only: call ${TOOL} once with {"step": ${next.step}}. No text or other actions.` }],
       }
-      queuedStep.set(session, next.step)
+      lastQueued.set(session, { turn: run.turn, step: next.step })
       if (typeof agent.inject === 'function' && typeof agent.wake === 'function') {
         agent.inject(message)
         agent.wake()
@@ -145,6 +152,27 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     }
   }
 
+  function rememberEnd(session, event) {
+    if (event.type === 'turn/start') return pendingEnds.delete(session)
+    if (event.type !== 'turn/end') return
+    pendingEnds.delete(session)
+    if (event.data?.reason?.kind !== 'completed' || !getConfig().sessionFillEnabled) return
+    pendingEnds.set(session, { turn: event.data.turn, run: runs.get(session) })
+  }
+
+  function continueAfterIdle({ agent, status }) {
+    if (status !== 'idle') return
+    const { session } = agent
+    const end = pendingEnds.get(session)
+    if (!end) return
+    // Wait for scoped turn/end cleanup; a new turn or disposal invalidates this wake.
+    queueMicrotask(() => {
+      if (pendingEnds.get(session) !== end) return
+      pendingEnds.delete(session)
+      if (agent.status !== 'running' && !runs.has(session)) advance(agent, end.turn, end)
+    })
+  }
+
   async function preStep({ agent, turn, messages, signal }, next) {
     const { session } = agent
     const run = runs.get(session)
@@ -152,7 +180,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     // AgentLoop returns preserved claims after pre-step unwinds, before turn/end.
     if (signal.aborted || decision.kind !== 'enter') return decision
     if (!run || runs.get(session) !== run) return withoutFill(decision)
-    const budget = remaining(agent, turn)
+    const budget = remaining(agent, turn, run.target)
     if (run.phase === 'claimed' && run.turn === turn && messages.length === 1 && owns(run, messages[0]) &&
         decision.messages.some(m => owns(run, m)) && budget?.step === run.step && budget.ready === run.ready && run.visible()) {
       run.phase = 'admitted'
@@ -173,13 +201,21 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
   }
 
   const off = [
-    ctx.on('agent/turn-stopping', stopping),
+    ctx.on('agent/turn-stopping', ({ agent, turn, signal }) => {
+      if (signal.aborted) return close(agent.session)
+      advance(agent, turn)
+    }),
+    ctx.on('session/event', rememberEnd),
+    ctx.on('agent/status', continueAfterIdle),
     // A co-claimed user message or a resumed session must not replay maintenance.
     ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
       if (runs.has(agent.session) || !messages.some(isFill)) return next()
       return withoutFill(await next())
     }),
-    ctx.on('agent/disposed', ({ agent }) => close(agent.session)),
+    ctx.on('agent/disposed', ({ agent }) => {
+      pendingEnds.delete(agent.session)
+      close(agent.session)
+    }),
   ]
   function dispose() {
     disposed = true
