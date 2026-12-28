@@ -79,14 +79,19 @@ window.__ModuleLoader__.load({
         why_session: '仅普通顶层会话支持复用，不包括子会话和预置历史会话。',
         why_host: '当前版本的宿主不支持会话 ID 复用。',
         why_unknown: '没有可核实的请求记录，暂时无法判断是否复用。',
+        eligibility_eligible: '当前空闲且步数低于阈值，可供匹配的新会话尝试复用（不保证复用成功）。',
+        eligibility_busy: '当前会话仍在运行或未空闲，不能作为可复用来源。',
+        eligibility_limit: '当前步数已达到或超过阈值，不能作为可复用来源。',
+        eligibility_route: '当前环境与新会话不匹配，不能作为可复用来源。',
+        eligibility_unknown: '当前资格无法确认；不会假定此会话可复用。',
+        currentEligibility: '当前出借资格', currentSteps: '本会话步数', reuseHistory: '上次请求结果', reuseHistoryReason: '上次未复用原因', reuseBorrowedIn: '上次已借入', reuseUnavailable: '资格未知',
+        reuse_eligible: '可复用', reuse_busy: '运行中', reuse_limit: '已达阈值', reuse_route: '环境不符',
         upstreamId: '上游缓存 ID', previousId: '原缓存 ID', localId: '本地会话 ID',
         copy: '复制', copied: '已复制', copyFailed: '复制失败，请手动选择 ID 复制。',
         reuseSource: '来源会话', reuseTarget: '借给会话', sourceSteps: '来源步数 / 阈值',
         relatedUnavailable: '会话不可用', relatedFailed: '暂时无法打开此会话。',
         requestModel: '请求模型', requestApi: '接口类型',
         reusedAt: '复用时间', lentAt: '借出时间', requestAt: '请求时间',
-        sessionCache: '本会话缓存统计', cacheRate: '缓存命中率', cacheReads: '缓存读取',
-        noStats: '暂无数据', cacheNote: '按服务商返回的用量统计。ID 复用不代表缓存命中。',
         sessionIdReuseThreshold: '复用步数阈值',
         badReuseThreshold: '复用步数阈值必须是正整数。',
         privacyGroup: '隐私保护',
@@ -219,14 +224,19 @@ window.__ModuleLoader__.load({
         why_session: 'Only ordinary top-level sessions are eligible, not child sessions or those with seeded history.',
         why_host: 'This version of the host does not support session ID reuse.',
         why_unknown: 'No request record is available to verify reuse.',
+        eligibility_eligible: 'Idle and below the step threshold: a matching new session may reuse this ID (not guaranteed).',
+        eligibility_busy: 'This session is running or not idle, so it cannot be a reuse source.',
+        eligibility_limit: 'The current step count has reached or exceeded the threshold, so it cannot be a reuse source.',
+        eligibility_route: 'The current environment does not match, so this session cannot be a reuse source.',
+        eligibility_unknown: 'Eligibility cannot be confirmed; this session is not assumed reusable.',
+        currentEligibility: 'Current lending eligibility', currentSteps: 'This session steps', reuseHistory: 'Last request', reuseHistoryReason: 'Reason not reused last time', reuseBorrowedIn: 'Borrowed last time', reuseUnavailable: 'Eligibility unknown',
+        reuse_eligible: 'Reusable', reuse_busy: 'Running', reuse_limit: 'At step limit', reuse_route: 'Environment mismatch',
         upstreamId: 'Upstream cache ID', previousId: 'Previous cache ID', localId: 'Local session ID',
         copy: 'Copy', copied: 'Copied', copyFailed: 'Could not copy. Select the ID and copy it manually.',
         reuseSource: 'Borrowed from', reuseTarget: 'Lent to', sourceSteps: 'Source steps / limit',
         relatedUnavailable: 'Session unavailable', relatedFailed: 'Could not open this session.',
         requestModel: 'Request model', requestApi: 'API',
         reusedAt: 'Reused at', lentAt: 'Lent at', requestAt: 'Requested at',
-        sessionCache: 'Session cache usage', cacheRate: 'Cache hit rate', cacheReads: 'Cache reads',
-        noStats: 'No data', cacheNote: 'Based on usage reported by the provider. Reusing an ID does not guarantee a cache hit.',
         sessionIdReuseThreshold: 'Step threshold for reuse',
         badReuseThreshold: 'The step threshold for reuse must be a positive integer.',
         privacyGroup: 'Privacy',
@@ -688,12 +698,19 @@ window.__ModuleLoader__.load({
         },
       )
       const enabled = saved ?? view?.reuseEnabled
+      const savedThreshold = React.useSyncExternalStore(
+        React.useCallback(notify => form?.subscribe?.(notify) ?? (() => {}), [form]),
+        () => {
+          const current = form?.getSnapshot?.()
+          return current?.status === 'ready' ? current.value?.sessionIdReuseThreshold : undefined
+        },
+      )
       const record = React.useSyncExternalStore(
         React.useCallback(notify => enabled ? reuseFeed.subscribe(sessionId, notify) : () => {}, [enabled, sessionId, reuseFeed]),
         () => reuseFeed.get(sessionId),
       )
       if (!enabled) return null
-      return record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }
+      return { ...(record ?? { status: view?.step === 0 ? 'waiting' : 'unknown' }), thresholdNow: savedThreshold ?? view?.reuseThreshold }
     }
 
     function IdRow({ label, id, t }) {
@@ -745,8 +762,8 @@ window.__ModuleLoader__.load({
       'openai-codex-responses': 'Codex Responses', 'azure-openai-responses': 'Azure OpenAI Responses',
     }
 
-    function ReuseEntry({ reuse, stats, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
-      const { status, cacheId, reason, sourceId, targetId, sourceSteps, threshold, api, model, at } = reuse
+    function ReuseEntry({ reuse, step, sessionId, t, useSessions, useSessionAccess, getUiWorkspace, expanded, toggle, trigger }) {
+      const { status, cacheId, reason, sourceId, targetId, sourceSteps, threshold, thresholdNow, eligibility, api, model, at } = reuse
       const pop = React.useRef(null)
       React.useEffect(() => {
         const node = pop.current
@@ -762,9 +779,16 @@ window.__ModuleLoader__.load({
       }, [expanded, status])
       const lent = status === 'lent'
       const related = lent ? targetId : sourceId
-      const color = status === 'reused' ? LEVEL_COLOR.low : status === 'fresh' || lent ? LEVEL_COLOR.watch : LEVEL_COLOR.manual
       const label = t(`reuse_${status}`)
-      const title = `${t('sessionIdReuseEnabled')} · ${label}${cacheId ? ` · ${cacheId.slice(0, 8)}` : ''}`
+      const current = ['eligible', 'busy', 'limit', 'route'].includes(eligibility) ? eligibility
+        : ['lent', 'unsupported', 'waiting'].includes(status) ? status : 'unknown'
+      const currentLabel = current === 'unknown' ? t('reuseUnavailable') : t(`reuse_${current}`)
+      const color = current === 'eligible' ? LEVEL_COLOR.low : current === 'busy' || current === 'limit' || current === 'route' || status === 'fresh'
+        ? LEVEL_COLOR.watch : status === 'reused' ? LEVEL_COLOR.low : LEVEL_COLOR.manual
+      const stepValue = step != null && Number.isFinite(Number(step)) ? Number(step) : '—'
+      const thresholdValue = Number.isInteger(thresholdNow) && thresholdNow > 0 ? thresholdNow : '—'
+      const stepSummary = `${t('currentSteps')} ${stepValue} / ${thresholdValue}`
+      const title = `${t('sessionIdReuseEnabled')} · ${currentLabel} · ${stepSummary}${cacheId ? ` · ${cacheId.slice(0, 8)}` : ''}`
       const why = reason || (status === 'own' ? 'unknown' : status === 'unsupported' ? 'api' : status)
       const row = (key, value) => h('div', { className: 'dsh-reuse-row' }, h('span', null, t(key)), h('span', null, value))
       const close = () => { toggle(); trigger.current?.focus() }
@@ -774,31 +798,31 @@ window.__ModuleLoader__.load({
           h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', stroke: 'currentColor', fill: 'none',
             strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': 'true' },
             h('path', { d: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l2-2' })),
-          h('span', { className: 'dsh-handoff-title' }, label),
+          h('span', { className: 'dsh-handoff-title' }, currentLabel),
+          status === 'reused' && h('span', { className: 'dsh-reuse-steps' }, t('reuseBorrowedIn')),
+          h('span', { className: 'dsh-reuse-steps' }, `${stepValue} / ${thresholdValue}`),
           cacheId && h('code', null, cacheId.slice(0, 8))),
         expanded && h('div', { className: 'dsh-handoff-pop dsh-reuse-pop', ref: pop, role: 'dialog', 'aria-label': t('sessionIdReuseEnabled') },
           h('div', { className: 'dsh-handoff-pop-head' },
-            h('strong', null, t('sessionIdReuseEnabled')),
+            h('strong', null, t('currentEligibility')),
             h('button', { type: 'button', className: 'dsh-handoff-icon-button', autoFocus: true, 'aria-label': t('close'), onClick: close }, '×')),
           h('div', { className: 'dsh-handoff-status-copy' },
-            h('strong', { style: { color } }, label), h('p', null, t(`why_${why}`))),
+            h('strong', { style: { color } }, currentLabel),
+            h('p', null, ['eligible', 'busy', 'limit', 'route'].includes(current)
+              ? t(`eligibility_${current}`)
+              : eligibility === 'unknown' ? t('eligibility_unknown') : t(`why_${why}`))),
+          row('currentSteps', `${stepValue} / ${thresholdValue}`),
+          ['reused', 'own', 'fresh'].includes(status) && row('reuseHistory', label),
+          status === 'own' && reason && row('reuseHistoryReason', t(`why_${reason}`)),
           cacheId && h(IdRow, { key: `cache:${cacheId}`, label: t(lent ? 'previousId' : 'upstreamId'), id: cacheId, t }),
           h(IdRow, { key: sessionId, label: t('localId'), id: sessionId, t }),
           related && row(lent ? 'reuseTarget' : 'reuseSource', h(RelatedSession, {
             key: related, id: related, useSessions, useSessionAccess, getUiWorkspace, t, close })),
-          threshold != null && (sourceSteps != null ? row('sourceSteps', `${sourceSteps} / ${threshold}`) : row('sessionIdReuseThreshold', threshold)),
+          sourceSteps != null && threshold != null && row('sourceSteps', `${sourceSteps} / ${threshold}`),
           model && row('requestModel', model),
           api && row('requestApi', API_NAMES[api] || api),
           at != null && row(lent ? 'lentAt' : status === 'reused' ? 'reusedAt' : 'requestAt', new Date(at).toLocaleString()),
-          h('div', { className: 'dsh-reuse-stats' },
-            h('strong', null, t('sessionCache')),
-            stats ? h('div', null,
-              row('cacheRate', `${(stats.hitRate * 100).toFixed(1)}%`),
-              row('cacheReads', `${stats.readTokens.toLocaleString()} tokens`),
-              h('div', { className: 'dsh-handoff-track', 'aria-hidden': 'true' },
-                h('span', { className: 'dsh-handoff-fill', style: { width: `${stats.hitRate * 100}%`, background: LEVEL_COLOR.low } })))
-              : h('span', null, t('noStats')),
-            h('p', { className: 'dsh-handoff-note' }, t('cacheNote')))))
+            ))
     }
 
     function HandoffStrip(props) {
@@ -973,7 +997,7 @@ window.__ModuleLoader__.load({
         }
       }, [getSessions, getUiWorkspace, view?.newSessionId])
 
-      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, stats: view?.cacheStats, trigger: reuseTrigger,
+      const reuseEntry = reuse && h(ReuseEntry, { ...props, reuse, step: view?.step, trigger: reuseTrigger,
         expanded: panel === 'reuse', toggle: () => setPanel(panel === 'reuse' ? '' : 'reuse') })
       if (view === undefined || view === null) {
         return h(
@@ -1535,8 +1559,9 @@ window.__ModuleLoader__.load({
         line-height: 1.5;
       }
       .dsh-reuse-entry { display: inline-flex; margin-right: 4px; }
-      .dsh-reuse-trigger { gap: 4px; }
+      .dsh-reuse-trigger { gap: 4px; max-width: min(100%, 360px); flex-wrap: wrap; }
       .dsh-reuse-trigger code { font: 11px/1.5 ui-monospace, monospace; }
+      .dsh-reuse-steps { color: var(--dsw-alias-label-secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
       .dsh-reuse-trigger code::before { content: '· '; }
       .dsh-reuse-trigger[aria-expanded=true] { background: var(--dsw-alias-bg-layer-2); }
       .dsh-reuse-pop {
@@ -1555,12 +1580,9 @@ window.__ModuleLoader__.load({
       .dsh-reuse-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 4px 0; }
       .dsh-reuse-row > :first-child { color: var(--dsw-alias-label-secondary); flex-shrink: 0; }
       .dsh-reuse-row > :last-child { min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
-      .dsh-reuse-stats { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--dsw-alias-border-l1); }
-      .dsh-reuse-stats > span { margin-left: 8px; color: var(--dsw-alias-label-secondary); }
-      .dsh-reuse-stats .dsh-handoff-note { font-size: 11px; }
       @media (pointer: coarse) { .dsh-reuse-trigger { min-height: 28px; } }
       @media (max-width: 560px) {
-        .dsh-reuse-trigger { flex-direction: column; justify-content: center; gap: 0; }
+        .dsh-reuse-trigger { flex-direction: column; justify-content: center; gap: 0; max-width: 120px; }
         .dsh-reuse-trigger svg, .dsh-reuse-trigger code::before { display: none; }
         .dsh-reuse-trigger code { line-height: 13px; }
       }

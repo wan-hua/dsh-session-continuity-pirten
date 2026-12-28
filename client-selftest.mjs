@@ -354,7 +354,7 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
 // The cache ID is the dispatch result, not the local session, source session or handoff target.
 {
   const cacheId = '87654321-1111-4444-8888-999999999999'
-  const borrowed = { status: 'reused', cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
+  const borrowed = { status: 'reused', eligibility: 'eligible', cacheId, sourceId: 'source', sourceSteps: 12, threshold: 20,
     model: 'test-model', api: 'openai-responses', at: Date.now() }
   const entries = { byId: { source: {}, target: {} }, projectionsBySession: { source: { values: { title: '原会话' } } } }
   const opened = []
@@ -374,13 +374,13 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   const projected = { useProjection: () => ({ ...view, reuseEnabled: true }) }
   const EventSource = window.EventSource
   delete window.EventSource
-  assert.ok(findByText(render(projected), '暂无记录'), 'no form or event stream')
+  assert.ok(findByText(render(projected), '资格未知'), 'no form or event stream')
   ctx.configForms = { get: () => ({}) }
   window.EventSource = class { constructor() { throw new Error('unavailable') } }
-  assert.ok(findByText(render(projected), '暂无记录'), 'an unsupported stream cannot break the strip')
+  assert.ok(findByText(render(projected), '资格未知'), 'an unsupported stream cannot break the strip')
   for (const off of subscriptions.splice(0)) off()
   window.EventSource = EventSource
-  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true } }), subscribe: () => () => {} }) }
+  ctx.configForms = { get: () => ({ getSnapshot: () => ({ status: 'ready', value: { sessionIdReuseEnabled: true, sessionIdReuseThreshold: 17 } }), subscribe: () => () => {} }) }
   assert.ok(findByText(render({ useProjection: () => ({ ...view, step: 0 }) }), '等待请求'))
   assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test')
   const first = stream
@@ -389,33 +389,40 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
   assert.equal(stream.url, '/api/session-handoff/reuse?session=session-test&session=other')
   React.useSyncExternalStore = (_, read) => read()
   first.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
-  assert.ok(findByText(render({}), '暂无记录'), 'ignore stale subscription')
-  function cacheView(reuse, cacheStats = null, allowed = true, panel = 'reuse') {
+  assert.ok(findByText(render({}), '资格未知'), 'ignore stale subscription')
+  function cacheView(reuse, _unused = null, allowed = true, panel = 'reuse') {
     stream.onmessage({ data: JSON.stringify([['session-test', reuse]]) })
     stateQueue.push(panel)
     return render({
-      useProjection: () => ({ ...view, cacheStats, cacheHit: 1, handoffSucceeded: true, newSessionId: 'next' }),
+      useProjection: () => ({ ...view, reuseThreshold: 19, handoffSucceeded: true, newSessionId: 'next' }),
       useSessions: select => select(entries),
       useSessionAccess: (_, action) => allowed && action === 'session/follow',
     })
   }
   assert.doesNotMatch(collapsedText, /"aria-haspopup":"dialog"/)
   const closed = cacheView(borrowed, null, true, '')
-  assert.ok(findByText(closed, '已复用'))
+  assert.ok(findByText(closed, '上次已借入'))
+  const collapsedReuse = findBar(closed)
+  assert.ok(collapsedReuse.props['aria-label'].includes('本会话步数 520 / 17'))
+  assert.ok(collapsedReuse.props.title.includes('本会话步数 520 / 17'))
   assert.ok(findByText(closed, '87654321'))
   assert.ok(findByText(closed, '打开新会话'))
   assert.ok(!JSON.stringify(closed).includes(cacheId))
   const details = cacheView(borrowed, { readTokens: 864, hitRate: 0.864 })
-  for (const text of ['上游缓存 ID', cacheId, '本地会话 ID', 'session-test', '12 / 20', 'OpenAI Responses',
-    'test-model', '复用时间', '86.4%', '864 tokens']) assert.ok(findByText(details, text), text)
+  for (const text of ['当前出借资格', '可复用', '本会话步数', '520 / 17', '上次请求结果', '已复用',
+    '上游缓存 ID', cacheId, '本地会话 ID', 'session-test', '12 / 20', 'OpenAI Responses', 'test-model', '复用时间']) {
+    assert.ok(findByText(details, text), text)
+  }
+  assert.match(JSON.stringify(details), /低于阈值/)
+  assert.doesNotMatch(JSON.stringify(details), /cacheStats|cacheHit|缓存命中率|缓存读取|cache hit rate|cache reads|本会话缓存统计|Session cache usage/)
   assert.equal(findPrimary(details), undefined)
   await findByText(details, '复制').props.onClick()
   assert.deepEqual(copiedIds, [cacheId])
   findByText(details, '原会话 ↗').props.onClick()
   const lent = cacheView({ status: 'lent', cacheId, targetId: 'target' })
   assert.ok(findByText(lent, '原缓存 ID'))
-  assert.ok(findByText(lent, '暂无数据'))
-  assert.equal(findByText(lent, '100.0%'), undefined)
+  assert.ok(findByText(lent, '已借出'))
+  assert.ok(findByText(lent, '本会话步数'))
   findByText(lent, 'target ↗').props.onClick()
   assert.deepEqual(opened, ['source', 'target'])
   const denied = cacheView(borrowed, null, false)
@@ -426,24 +433,37 @@ if (!JSON.stringify(waiting).includes('dsh-handoff-bar-muted')) throw new Error(
     ['own', 'route', '未复用', '请求环境'], ['fresh', undefined, '新分配', '原 ID 已借出'],
     ['unsupported', 'api', '不支持复用', '模型接口'], ['unsupported', 'session', '不支持复用', '预置历史'],
     ['unsupported', 'host', '不支持复用', '宿主'], ['waiting', undefined, '等待请求', '首次模型请求'],
-    ['unknown', undefined, '暂无记录', '无法判断'],
+    ['unknown', undefined, '资格未知', '无法判断'],
   ]) {
     const tree = cacheView({ status, reason, cacheId: status === 'fresh' ? cacheId : undefined })
     assert.ok(findByText(tree, label))
     assert.ok(JSON.stringify(tree).includes(explanation))
   }
-  const zero = cacheView({ status: 'own', reason: 'noMatch', at: Date.now() }, { hitRate: 0, readTokens: 0 })
+  for (const [eligibility, label, explanation] of [
+    ['eligible', '可复用', '低于阈值'], ['busy', '运行中', '仍在运行'], ['limit', '已达阈值', '达到或超过'],
+    ['route', '环境不符', '环境与新会话不匹配'], ['unknown', '资格未知', '不会假定'],
+  ]) {
+    const tree = cacheView({ status: 'own', eligibility, reason: 'unknown' })
+    assert.ok(findByText(tree, label), label)
+    assert.ok(JSON.stringify(tree).includes(explanation), explanation)
+  }
+  const zero = cacheView({ status: 'own', eligibility: 'limit', reason: 'noMatch', at: Date.now() })
   assert.ok(findByText(zero, '请求时间'))
-  assert.ok(findByText(zero, '0.0%'))
+  assert.ok(findByText(zero, '520 / 17'))
+  assert.ok(findByText(zero, '本会话步数'))
+  assert.ok(findByText(zero, '上次未复用原因'))
+  assert.match(JSON.stringify(zero), /没有符合条件/)
   await findByText(zero, '复制').props.onClick()
   assert.deepEqual(copiedIds, [cacheId, 'session-test'])
-  assert.ok(findByText(render({ sessionId: 'other' }), '暂无记录'))
+  const fallbackThreshold = cacheView({ status: 'own', eligibility: 'eligible' })
+  assert.ok(findByText(fallbackThreshold, '520 / 17'), 'saved form threshold wins over view and record values')
+  assert.ok(findByText(render({ sessionId: 'other' }), '资格未知'))
   stream.onerror()
-  assert.ok(findByText(render({}), '暂无记录'))
+  assert.ok(findByText(render({}), '资格未知'))
   for (const off of subscriptions) off()
   assert.ok(stream.closed)
   stream.onmessage({ data: JSON.stringify([['session-test', borrowed]]) })
-  assert.ok(findByText(render({}), '暂无记录'), 'a closed feed cannot restore a cleared ID')
+  assert.ok(findByText(render({}), '资格未知'), 'a closed feed cannot restore a cleared ID')
   delete window.EventSource
   delete ctx.configForms
   delete ctx.uiWorkspace

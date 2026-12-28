@@ -77,7 +77,6 @@ const state = {
   lastInputTokens: 31200,
   totalTokens: 55_500_000,
   inputTokens: 56_000_000,
-  cacheReadTokens: 54_880_000,
   handoffPending: [],
   handoffSucceeded: false,
 }
@@ -346,18 +345,23 @@ assert.equal(folded.contextWindow, 128000)
 assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
-assert.equal(folded.cacheReadTokens, 800)
+assert.ok(!Object.hasOwn(folded, 'cacheReadTokens'))
+assert.ok(!Object.hasOwn(folded, 'reportedPromptTokens'))
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
 {
-  const usage = (sample, counts) => projection.apply(sample, { type: 'assistant/message', data: { usage: counts } })
-  const stats = sample => projection.wire.view(sample).cacheStats
-  const absent = usage(projection.init(session.header, 0), { inputTokens: 500 })
-  assert.equal(stats(absent), null)
-  assert.deepEqual(stats(usage(absent, { inputTokens: 500, cacheReadTokens: 0 })), { readTokens: 0, hitRate: 0 })
-  const mixed = usage(usage(folded, { inputTokens: 900 }), { inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 50 })
-  assert.deepEqual(stats(mixed), { readTokens: 850, hitRate: 850 / 2000 })
-  assert.equal(mixed.inputTokens, 2900, 'pressure still counts all requests')
-  assert.equal(projection.wire.view(folded).reuseEnabled, false)
+  const initial = projection.wire.view(folded)
+  assert.equal(initial.reuseEnabled, false)
+  assert.equal(initial.reuseThreshold, 20)
+  assert.ok(!Object.hasOwn(initial, 'cacheStats'))
+  updateSettings({ sessionIdReuseEnabled: true, sessionIdReuseThreshold: 4, stepsEnabled: false })
+  const nextTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
+  const nextStep = projection.apply(nextTurn, { type: 'step/start', data: { turn: 2, step: 1 } })
+  const current = projection.wire.view(nextStep)
+  assert.equal(current.reuseEnabled, true)
+  assert.equal(current.step, 4, 'step count spans turns even with pressure steps disabled')
+  assert.equal(current.reuseThreshold, 4)
+  assert.equal(current.effectiveRatio, initial.effectiveRatio)
+  updateSettings(defaults)
 }
 
 // A successful tool result flips the handoff flag; a failed one does not.

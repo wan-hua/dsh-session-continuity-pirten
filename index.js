@@ -1261,7 +1261,6 @@ async function performHandoff(options) {
     lastCacheHit: 1,
     totalTokens: 0,
     inputTokens: 0,
-    cacheReadTokens: 0,
     handoffPending: [],
     handoffSucceeded: false,
     newSessionId: null,
@@ -1642,7 +1641,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 5,
+    stateVersion: 6,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1659,10 +1658,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           effectiveRatio: assessment.effectiveRatio,
           cacheHit: assessment.cacheHit,
           reuseEnabled: config.sessionIdReuseEnabled,
-          cacheStats: state.reportedPromptTokens > 0 ? {
-            readTokens: state.cacheReadTokens,
-            hitRate: state.cacheReadTokens / state.reportedPromptTokens,
-          } : null,
+          reuseThreshold: config.sessionIdReuseThreshold,
           tokenCount: assessment.tokenCount,
           tokenLevel: assessment.tokenLevel,
           ratioLevel: assessment.ratioLevel,
@@ -1718,8 +1714,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       lastCacheHit: 1,
       totalTokens: 0,
       inputTokens: 0,
-      cacheReadTokens: 0,
-      reportedPromptTokens: 0,
       handoffPending: [],
       handoffSucceeded: false,
       newSessionId: null,
@@ -1744,9 +1738,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const cacheRead = Number(usage.cacheReadTokens) || 0
           const cacheWrite = Number(usage.cacheWriteTokens) || 0
           const prompt = uncached + cacheRead + cacheWrite
-          // An omitted counter is not a reported zero. Exclude unreported
-          // requests from the display ratio without changing pressure scoring.
-          const reported = Number.isFinite(usage.cacheReadTokens) && usage.cacheReadTokens >= 0
           const output = Number(usage.outputTokens) || 0
           const total = Number(usage.totalTokens) || prompt + output
           return {
@@ -1755,8 +1746,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             lastCacheHit: prompt > 0 ? cacheRead / prompt : 1,
             totalTokens: state.totalTokens + total,
             inputTokens: state.inputTokens + prompt,
-            cacheReadTokens: state.cacheReadTokens + (reported ? cacheRead : 0),
-            reportedPromptTokens: state.reportedPromptTokens + (reported ? prompt : 0),
           }
         }
         case 'tool/call': {

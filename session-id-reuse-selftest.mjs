@@ -95,9 +95,11 @@ const beforeRequest = Date.now()
 assert.equal(await request('short', 19), 'short')
 const { at, ...short } = info('short')
 assert.ok(at >= beforeRequest && at <= Date.now())
-assert.deepEqual(short, { status: 'own', cacheId: 'short', reason: 'noMatch', threshold: 20, model: 'm', api: model.api })
+assert.deepEqual(short, { status: 'own', cacheId: 'short', reason: 'noMatch', threshold: 20, model: 'm', api: model.api, eligibility: 'busy' })
 assert.equal(await request('parallel'), 'parallel') // still running, not a candidate
+assert.equal(info('short').eligibility, 'busy')
 status('short', 'idle')
+assert.equal(info('short').eligibility, 'eligible')
 assert.equal(await request('other-directory', 1, {}, { cwd: '/other' }), 'other-directory')
 assert.equal(await request('other-workspace', 1, {}, { workspace: 'other' }), 'other-workspace')
 assert.equal(await request('other-model', 1, { model: 'other' }), 'other-model')
@@ -114,7 +116,7 @@ const loan = info('old-endpoint')
 assert.ok(loan.at >= beforeLoan && loan.at <= Date.now())
 assert.deepEqual(loan, {
   status: 'reused', cacheId: 'short', sourceId: 'short', sourceSteps: 19, threshold: 20,
-  model: 'm', api: model.api, at: loan.at,
+  model: 'm', api: model.api, at: loan.at, eligibility: 'busy',
 })
 assert.ok(Object.isFrozen(loan))
 assert.deepEqual(info('short'), { status: 'lent', cacheId: 'short', targetId: 'old-endpoint', model: 'm', api: model.api, at: loan.at })
@@ -162,15 +164,18 @@ assert.equal(await request('short', 22, { model: 'other' }), resumed)
 assert.equal(await request('next'), 'short') // retry
 assert.equal(info('next'), next)
 assert.notEqual(await request('next', 2, { model: 'other' }), 'short')
-assert.deepEqual(info('next'), { status: 'own', cacheId: 'next', reason: 'route', model: 'other', api: model.api, at: info('next').at })
+assert.deepEqual(info('next'), { status: 'own', cacheId: 'next', reason: 'route', model: 'other', api: model.api, eligibility: 'busy', at: info('next').at })
 assert.equal(await request('next', 2, {}, {}, new DeepSeekAdapter()), 'next')
 assert.equal(info('next').status, 'unsupported')
 assert.equal(info('next').cacheId, undefined)
 assert.equal(await request('next', 3), 'short') // switching back restores the original route's binding
-assert.deepEqual(info('next'), next)
+assert.equal(info('next').sourceId, next.sourceId)
+assert.equal(info('next').eligibility, 'busy')
 assert.equal(await request('next', 20), 'short') // never switch mid-session
 close('next')
-assert.equal(await request('at-limit'), 'at-limit')
+assert.equal(await request('at-limit', 20), 'at-limit')
+status('at-limit', 'idle')
+assert.equal(info('at-limit').eligibility, 'limit')
 assert.equal(await request('next', 21), 'short') // not eligible to donate, but still owns its key
 status('next', 'idle')
 assert.equal(await request('over-limit'), 'over-limit')
@@ -205,6 +210,7 @@ assert.equal(await request('fresh', 2), 'fresh')
 status('fresh', 'idle')
 config.sessionIdReuseThreshold = 2
 events.emit('loader/volatile-update', [['sessionIdReuseThreshold']])
+assert.equal(info('fresh').eligibility, 'limit')
 assert.equal(await request('custom-limit'), 'custom-limit')
 close('custom-limit')
 assert.equal(await request('from-closed'), 'custom-limit')
@@ -217,7 +223,7 @@ config.sessionIdReuseThreshold = 2
 assert.equal(await request('no-step', 0), 'no-step')
 assert.equal(info('no-step').status, 'unknown')
 status('no-step', 'idle')
-assert.equal(await request('no-donor'), 'no-donor')
+assert.equal(await request('no-donor'), 'custom-limit') // eligibility uses the current threshold
 assert.equal(llm.adapterStream({ sessionId: 'from-closed' }).sessionId, 'from-closed') // unprepared
 
 await request('older')
@@ -295,6 +301,13 @@ assert.deepEqual(llm, original)
   await request('source')
   assert.equal((await read(donor))[0][1].status, 'own')
   status('source', 'idle')
+  assert.equal((await read(donor))[0][1].eligibility, 'eligible')
+  config.sessionIdReuseThreshold = 1
+  events.emit('loader/volatile-update', [['sessionIdReuseThreshold']])
+  assert.equal((await read(donor))[0][1].eligibility, 'limit')
+  config.sessionIdReuseThreshold = 2
+  events.emit('loader/volatile-update', [['sessionIdReuseThreshold']])
+  assert.equal((await read(donor))[0][1].eligibility, 'eligible')
   const split = await open('source&session=target')
   await read(split)
   const slow = await open('target')
