@@ -387,7 +387,7 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.outputTokens, 200)
-assert.equal(projection.stateVersion, 12)
+assert.equal(projection.stateVersion, 13)
 {
   const message = (s, usage) => projection.apply(s, { type: 'assistant/message', data: { usage } })
   for (const usage of [undefined, { totalTokens: 90000 }, { outputTokens: -1 }, { outputTokens: Infinity }]) {
@@ -422,6 +422,23 @@ assert.equal(isNaturalStop(naturalStop), true, 'plain text stop is fill-eligible
 assert.equal(isNaturalStop({ ...naturalStop, stream: [{ chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }] }), false, 'max-tokens is not natural')
 assert.equal(isNaturalStop({ ...naturalStop, message: { content: [{ type: 'tool-call', name: 'bash' }] } }), false, 'tool conclusion is not natural')
 assert.equal(projection.apply(folded, { type: 'assistant/message', data: naturalStop }).fillReady, true)
+{
+  const text = { type: 'text', text: '你希望用哪种颜色？' }
+  const usage = { chunk: { type: 'usage' } }
+  const reply = (stream, content = [text]) => projection.apply(folded, {
+    type: 'assistant/message', data: { stream, message: { content } },
+  })
+  assert.equal(reply([]).fillReady, true, 'an unanswered question needs no explicit finish')
+  assert.equal(reply([...naturalStop.stream, usage]).fillReady, true)
+  assert.equal(reply([], [text, { type: 'tool-call', name: 'read' }]).fillReady, false)
+  assert.equal(reply([], [{ type: 'text', text: '  ' }]).fillReady, false)
+  assert.equal(reply([], [{ type: 'reasoning', text: 'thinking' }]).fillReady, false)
+  for (const kind of ['max-tokens', 'aborted', 'error']) {
+    const state = reply([{ chunk: { type: 'finish', reason: { kind } } }, usage])
+    assert.equal(state.fillReady, false, kind)
+    assert.equal(state.fillBlocked, true, kind)
+  }
+}
 assert.equal(projection.apply(folded, {
   type: 'assistant/message',
   data: { ...naturalStop, interrupted: true },

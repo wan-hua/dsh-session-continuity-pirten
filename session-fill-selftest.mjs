@@ -41,6 +41,8 @@ function fixture() {
   const controller = new AbortController()
   const payload = { agent, turn: 1, signal: controller.signal }
   const dispose = installSessionFill(ctx, () => config, () => state)
+  const replyEnd = (outcome = { kind: 'committed', eventType: 'assistant/message' }) =>
+    emit('agent/assistant-stream', { agent, frame: { type: 'end', outcome } })
   const stop = () => emit('agent/turn-stopping', payload)
   const end = (kind = 'completed') => emit('session/event', agent.session, {
     type: 'turn/end', data: { turn: state.turn, reason: { kind } },
@@ -84,7 +86,28 @@ function fixture() {
     assert.equal(tools.check, undefined)
     assert.equal(scoped.size, 0)
   }
-  return { config, state, agent, tools, inbox, calls, emit, stop, end, idle, start, claim, enter, openFill, execute, dispose, clean, controller }
+  return { config, state, agent, tools, inbox, calls, emit, replyEnd, stop, end, idle, start, claim, enter, openFill, execute, dispose, clean, controller }
+}
+
+{
+  const f = fixture()
+  f.emit('agent/assistant-stream', { agent: f.agent, frame: { type: 'chunk' } })
+  f.replyEnd({ kind: 'abandoned' })
+  f.replyEnd({ kind: 'committed', eventType: 'assistant/attempt' })
+  assert.deepEqual(f.calls, [])
+  f.replyEnd()
+  assert.equal(f.inbox.nextStep.length, 1, 'a committed reply triggers filling before turn-stopping')
+  f.replyEnd()
+  f.stop()
+  await f.openFill(1)
+  f.replyEnd() // Tool dispatch follows the assistant end frame.
+  await f.execute({ step: 1 }, () => {})
+  f.stop()
+  await f.openFill(2)
+  await f.execute({ step: 2 }, () => {})
+  f.stop()
+  assert.equal(f.calls.filter(([kind]) => kind === 'inject').length, 2)
+  f.clean()
 }
 
 for (const change of [
@@ -98,6 +121,7 @@ for (const change of [
 ]) {
   const f = fixture()
   change(f)
+  if (!f.controller.signal.aborted) f.replyEnd()
   f.stop()
   f.end(f.controller.signal.aborted ? 'aborted' : 'completed')
   await f.idle()
@@ -214,6 +238,7 @@ for (const change of [
   f.stop()
   await f.openFill(1)
   f.state.fillReady = true // The model returned text instead of the requested tool.
+  f.replyEnd()
   f.stop()
   f.end()
   await f.idle()

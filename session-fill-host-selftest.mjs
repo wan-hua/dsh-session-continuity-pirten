@@ -31,6 +31,7 @@ const cwd = await mkdtemp(join(tmp, 'session-fill-host-'))
 const config = { autoHandoff: false, sessionFillEnabled: true, sessionFillThreshold: 3 }
 const handles = [], errors = [], notices = []
 const calls = new Map()
+let toolRuns = 0
 const text = text => ({ type: 'text', text })
 const user = value => createUserMessage({ source: { kind: 'user' }, content: [text(value)] })
 
@@ -46,14 +47,22 @@ class Offline extends LlmAdapter {
       const step = Number(prompt.content[0].text.match(/"step":\s*(\d+)/)[1])
       steps.push(step)
       block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'session_fill_step', arguments: JSON.stringify({ step }) }
+    } else if (sessionId === 'tool-middle' && !steps.length) {
+      steps.push('tool')
+      block = { type: 'tool-call', id: 'noop', name: 'host_noop', arguments: '{}' }
     } else {
       steps.push('answer')
+      if (sessionId === 'no-finish') block = text('Which color would you prefer?')
     }
     yield { type: 'block-start', index: 0, blockType: block.type }
     yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
       : { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
     yield { type: 'block-end', index: 0, block }
+    if (sessionId === 'no-finish' && block.type === 'text') return
     yield { type: 'finish', reason: { kind: block.type === 'text' ? 'stop' : 'tool-calls' } }
+    if (sessionId === 'usage-after-finish' && block.type === 'text') {
+      yield { type: 'usage', usage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 } }
+    }
   }
 }
 
@@ -76,6 +85,12 @@ async function test() {
   for (const name of ['workspace', 'system-prompt', 'tools', 'tool-registry-native', 'commands', 'agent', 'llm', 'agent-loop',
     'fs-local', 'working-directory', 'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process']) await mount(name)
   ctx.get('llm').registerAdapter(['offline'], new Offline())
+  ctx.get('tools').register({
+    name: 'host_noop', host: 'independent', description: 'No-op middle-step probe tool.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: { schema: { type: 'string' }, render: (_, t) => [text(t)] },
+    async execute() { toolRuns++; return 'noop done' },
+  })
   ctx.on('agent/error', ({ error }) => errors.push(error))
   ctx.on('session/event', (session, { type, data }) => {
     if (type === 'tool/result' && (data.error || data.message.isError)) errors.push(data)
@@ -93,6 +108,19 @@ async function test() {
   root.followup(user('continue'))
   await root.whenIdle()
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2, 'answer'])
+
+  for (const id of ['no-finish', 'usage-after-finish', 'tool-middle']) {
+    const shaped = await create(id)
+    shaped.followup(user('go'))
+    await shaped.whenIdle()
+    assert.deepEqual(calls.get(id), id === 'tool-middle' ? ['tool', 'answer', 2] : ['answer', 1, 2], id)
+    // The first fill must be queued by the reply itself, not the turn-stopping fallback.
+    const events = shaped.session.snapshotEvents()
+    const queued = events.findIndex(e => e.type === 'agent/inbox/spliced' && e.data.inserted?.some(m => m.source.kind === 'session-fill'))
+    const answerEnd = events.findIndex(e => e.type === 'step/end' && e.data.step === (id === 'tool-middle' ? 2 : 1))
+    assert.ok(queued >= 0 && queued < answerEnd, id)
+  }
+  assert.equal(toolRuns, 1)
 
   for (const late of [false, true]) {
     config.sessionFillEnabled = false

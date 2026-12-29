@@ -8,7 +8,7 @@
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
- *  4. optionally fills short sessions at normal turn completion and redacts outgoing text.
+ *  4. optionally fills short sessions after text replies and redacts outgoing text.
  *
  * The Host half also wires the projection to the Client half (`client.js`), a
  * status strip in the composer dock that explains the current pressure and
@@ -21,7 +21,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { buildTranscriptMarkdown } from './transcript.js'
 import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, workerResults, workerResultText } from './workers.js'
 import { isContinuation, buildContinuity, continuityText, handoffRequestId, transferTimeline } from './continuity.js'
-import { installSessionFill, fillScope, isNaturalStop, MAX_FILL_STEPS } from './session-fill.js'
+import { installSessionFill, fillScope, isNaturalStop, replyFinish, MAX_FILL_STEPS } from './session-fill.js'
 import { installContentRedaction } from './content-redaction.js'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
@@ -1616,7 +1616,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 12,
+    stateVersion: 13,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1704,8 +1704,9 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           }
         case 'assistant/message': {
           // AgentLoop keeps max-tokens as the turn outcome even after later steering.
-          const fillBlocked = state.fillBlocked || !!event.data?.interrupted || event.data?.stream?.at(-1)?.chunk?.reason?.kind === 'max-tokens'
-          const fillReady = !fillBlocked && isNaturalStop(event.data)
+          const finish = replyFinish(event.data)
+          const fillBlocked = state.fillBlocked || finish === 'max-tokens' || finish === 'aborted' || finish === 'error'
+          const fillReady = !fillBlocked && isNaturalStop(event.data, finish)
           const usage = event.data?.usage
           if (usage === undefined || usage === null) return { ...state, fillReady, fillBlocked }
           const uncached = Number(usage.inputTokens) || 0

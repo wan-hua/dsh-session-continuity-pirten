@@ -11,11 +11,16 @@ export function fillScope(header) {
   return header && !header.origin && !header.parentSession && !header.isSeeded ? 'main' : null
 }
 
-// turn-stopping also fires for output truncation and tools that conclude the turn.
-export function isNaturalStop(data) {
-  const finish = data?.stream?.at(-1)?.chunk
+// Match DSH's BlockAssembler: usage can follow finish, and omitted finish means stop.
+export function replyFinish(data) {
+  if (data?.interrupted) return 'aborted'
+  const finish = data?.stream?.findLast(record => record.chunk?.type === 'finish')
+  return finish ? finish.chunk.reason?.kind : 'stop'
+}
+
+export function isNaturalStop(data, finish = replyFinish(data)) {
   const content = data?.message?.content
-  return !data?.interrupted && finish?.type === 'finish' && finish.reason?.kind === 'stop' &&
+  return finish === 'stop' &&
     Array.isArray(content) && content.some(b => b.type === 'text' && b.text?.trim()) &&
     !content.some(b => b.type === 'tool-call')
 }
@@ -136,7 +141,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
       run.id = randomUUID()
       const message = {
         id: run.id, role: 'user', source: { kind: SOURCE },
-        content: [{ type: 'text', text: `[Session fill ${next.step}/${next.target}] Answer complete. This step only: call ${TOOL} once with {"step": ${next.step}}. No text or other actions.` }],
+        content: [{ type: 'text', text: `[Session fill ${next.step}/${next.target}] This step only: call ${TOOL} once with {"step": ${next.step}}. No text or other actions.` }],
       }
       lastQueued.set(session, { turn: run.turn, step: next.step })
       if (typeof agent.inject === 'function' && typeof agent.wake === 'function') {
@@ -233,6 +238,13 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
   }
 
   const off = [
+    // The committed end frame follows Session.append, so inbox injection is safe here.
+    ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+      if (frame.type !== 'end' || frame.outcome.kind !== 'committed' || frame.outcome.eventType !== 'assistant/message') return
+      if (runs.has(agent.session)) return // A fill response must settle its tool before advancing.
+      const state = getState(agent.session)
+      if (state?.fillReady) advance(agent, state.turn)
+    }),
     ctx.on('agent/turn-stopping', ({ agent, turn, signal }) => {
       if (signal.aborted) return close(agent.session)
       advance(agent, turn)
