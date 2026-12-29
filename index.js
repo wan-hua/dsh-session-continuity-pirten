@@ -820,8 +820,11 @@ function buildContinuationPrompt(options) {
   }
   if (options.continuity) lines.push(options.continuity)
   if (options.timelineCopied) lines.push(en
-    ? 'The original Timeline is already here. Use timeline_read without filters. If it fails, use timeline_pull for unfinished work. Continue the selected tree with its existing task IDs. Do not rebuild it.'
-    : '原时间线已原样迁入。用 timeline_read 不带筛选参数查看；若读取失败，用 timeline_pull 查未完成项。沿用已选任务树和原任务 ID，不要重建时间线。')
+    ? 'The original Timeline is already here. Start with timeline_pull for unfinished work on the selected tree. If you already have the result, continue directly. Use timeline_read only for task, report or discussion details. Keep the existing tree and task IDs. Do not rebuild it.'
+    : '原时间线已原样迁入。先用 timeline_pull 获取已选任务树的未完成项；已有结果就直接继续。仅需查看任务、报告或讨论详情时才用 timeline_read。沿用原任务树和任务 ID，不要重建。')
+  lines.push(en
+    ? 'Pass only the arguments you need. Omit unused optional parameters instead of filling them with empty strings. For ordinary commands, omit sandbox_permissions and justification; use them only for a permitted escalation request. If validation fails, correct the arguments before retrying. Never retry unchanged.'
+    : '工具只传必要参数，省略未使用的可选参数，不用空字符串占位。普通命令省略 sandbox_permissions 和 justification，仅在按规则申请更高权限时使用。参数校验失败时先修正参数，不要原样重试。')
   lines.push(en
     ? 'Check later input and activity. Goal automation and worker control do not transfer. Never resume paused work without permission.'
     : '请核对后续消息和活动。目标自动执行和子智能体控制权不随交接转移；未经同意不恢复暂停项。')
