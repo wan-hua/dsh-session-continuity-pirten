@@ -75,9 +75,11 @@ class Offline extends LlmAdapter {
       } else {
         block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'session_fill_step', arguments: JSON.stringify(args) }
       }
-    } else if (sessionId === 'tool-middle' && !steps.length) {
+    } else if (sessionId.startsWith('tool-') && !steps.length) {
       steps.push('tool')
-      block = { type: 'tool-call', id: 'noop', name: 'host_noop', arguments: '{}' }
+      block = ptc
+        ? { type: 'tool-call', id: 'noop', name: 'run_code', arguments: JSON.stringify({ description: 'Probe the ordinary tool guard', code: 'await tools.host_noop({})' }) }
+        : { type: 'tool-call', id: 'noop', name: 'host_noop', arguments: '{}' }
     } else {
       steps.push('answer')
       if (sessionId === 'no-finish') block = text('Which color would you prefer?')
@@ -146,17 +148,22 @@ async function test() {
   await root.whenIdle()
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2, 'answer'])
 
-  const cases = ['no-finish', 'usage-after-finish']
+  const cases = ['no-finish', 'usage-after-finish', 'tool-error']
   if (!ptc) cases.push('tool-middle')
   for (const id of cases) {
     const shaped = await create(id)
+    if (id === 'tool-error') shaped.ctx.tools.guard(exec => {
+      if (exec.callId === 'noop') return 'Rejected ordinary probe'
+    })
     shaped.followup(user('go'))
     await shaped.whenIdle()
-    assert.deepEqual(calls.get(id), id === 'tool-middle' ? ['tool', 'answer', 2] : ['answer', 1, 2], id)
+    if (id === 'tool-error') assert.match(errors.shift()?.message.content[0].text, /Rejected ordinary probe/)
+    const hadTool = id.startsWith('tool-')
+    assert.deepEqual(calls.get(id), hadTool ? ['tool', 'answer', 2] : ['answer', 1, 2], id)
     // The first fill must be queued by the reply itself, not the turn-stopping fallback.
     const events = shaped.session.snapshotEvents()
     const queued = events.findIndex(e => e.type === 'agent/inbox/spliced' && e.data.inserted?.some(m => m.source.kind === 'session-fill'))
-    const answerEnd = events.findIndex(e => e.type === 'step/end' && e.data.step === (id === 'tool-middle' ? 2 : 1))
+    const answerEnd = events.findIndex(e => e.type === 'step/end' && e.data.step === (hadTool ? 2 : 1))
     assert.ok(queued >= 0 && queued < answerEnd, id)
   }
   assert.equal(toolRuns, ptc ? 0 : 1)

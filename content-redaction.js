@@ -81,21 +81,34 @@ function restoreBlock(block, reverse) {
   return block
 }
 
-export function installContentRedaction(ctx, getConfig) {
+// Some gateways/models populate every advertised option. Narrow only the
+// outbound PTC declaration, never a submitted call or the registry's schema.
+function projectPtc(request, sessionId, omitEscalation) {
+  const entry = request.tools?.length === 1 && request.tools[0]
+  if (entry?.name !== 'run_code' || !entry.parameters?.properties?.sandbox_permissions ||
+      entry.parameters.required?.some(key => key === 'sandbox_permissions' || key === 'justification') ||
+      !omitEscalation?.(sessionId)) return request
+  const { sandbox_permissions, justification, ...properties } = entry.parameters.properties
+  const parameters = Object.freeze({ ...entry.parameters, properties: Object.freeze(properties), additionalProperties: false })
+  return Object.freeze({ ...request, tools: Object.freeze([Object.freeze({ ...entry, parameters })]) })
+}
+
+export function installContentRedaction(ctx, getConfig, omitEscalation) {
   let release
   const sessions = new Map()
   function update() {
-    if (!getConfig().contentRedactionEnabled) {
+    const redact = getConfig().contentRedactionEnabled
+    if (!redact) sessions.clear()
+    if (!redact && !omitEscalation) {
       release?.()
       release = undefined
-      sessions.clear()
       return
     }
     if (release) return
     const llm = ctx.get?.('llm')
     const original = llm?.forAdapter
     if (typeof original !== 'function' || typeof ctx.accessor !== 'function') {
-      ctx.logger?.warn?.('session-handoff: content redaction unavailable on this DSH build')
+      if (redact) ctx.logger?.warn?.('session-handoff: content redaction unavailable on this DSH build')
       return
     }
     function stateFor(sessionId, provider) {
@@ -109,10 +122,13 @@ export function installContentRedaction(ctx, getConfig) {
       return state
     }
     function forAdapter(options, adapter) {
-      const request = original.call(this, options, adapter)
+      let request = original.call(this, options, adapter)
       if (!release || this.adapters !== llm.adapters || adapter?.constructor?.name !== 'PiAiAdapter') return request
       const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : ''
-      if (sessionId !== '' && getConfig().disabledSessionIds?.includes?.(sessionId)) return request
+      const config = getConfig()
+      if (sessionId !== '' && config.disabledSessionIds?.includes?.(sessionId)) return request
+      if (sessionId) request = projectPtc(request, sessionId, omitEscalation)
+      if (!config.contentRedactionEnabled) return request
       try {
         const state = sessionId === '' ? undefined : stateFor(sessionId, options.provider)
         const replace = state ? value => {
@@ -144,8 +160,8 @@ export function installContentRedaction(ctx, getConfig) {
     const offStream = ctx.on('llm/stream', function (options, next) {
       if (!release || this.adapters !== llm.adapters) return next()
       const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : ''
-      if (sessionId !== '' && getConfig().disabledSessionIds?.includes?.(sessionId)) return next()
-      if (sessionId === '') return next()
+      const config = getConfig()
+      if (!config.contentRedactionEnabled || !sessionId || config.disabledSessionIds?.includes?.(sessionId)) return next()
       const source = next()
       return (async function* () {
         let reverse

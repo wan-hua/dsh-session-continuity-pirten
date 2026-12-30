@@ -244,13 +244,63 @@ try {
     await wait(() => phase(root) === 'succeeded', root)
     assert.equal(view(root).workerWait, null)
   })
+  await check('queued', async ({ root, state, archived, manual, view }) => {
+    await manual()
+    await wait(() => last(root)?.record?.stage === 'queued', root)
+    const target = state.target.session
+    for (let step = 1; step <= 12; step++) {
+      if (step > 1) target.append('step/start', { turn: 1, step })
+      const calls = Array.from({ length: [9, 10, 12].includes(step) ? 2 : 1 }, (_, i) => ({
+        type: 'tool-call', id: `${step}-${i}`, name: 'run_code', arguments: '{}',
+      }))
+      target.append('assistant/message', { turn: 1, step, message: { content: calls } })
+      for (const { id } of calls) target.append('tool/result', { turn: 1, step, message: { toolCallId: id, isError: true } })
+    }
+    target.append('step/start', { turn: 1, step: 13 })
+    target.append('assistant/message', { turn: 1, step: 13, message: { content: text('Unable to run the tools.') } })
+    target.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await wait(() => phase(root) !== 'pending', root)
+    assert.equal(phase(root), 'failed', 'text after rejected work is not a pure-text handoff')
+    assert.equal(view(state.target).handoffFailed, true)
+    assert.deepEqual(archived, [])
+  })
+  await check('queued', async ({ root, state, ctx, manual, start, stop, reply }) => {
+    stop()
+    ctx.get = name => ctx[name]
+    ctx.llm.forAdapter = input => input
+    ctx.accessor = (name, hooks) => {
+      assert.equal(name, 'llm:forAdapter')
+      const original = ctx.llm.forAdapter
+      ctx.llm.forAdapter = hooks.get()
+      return () => { ctx.llm.forAdapter = original }
+    }
+    let mode = 'workspace-write', approval = 'ask'
+    ctx.sandboxPolicy = { defaultMode: 'danger-full-access', overrideOf: () => mode }
+    ctx.approval = { overrideOf: () => approval }
+    await start()
+    await manual()
+    await wait(() => last(root)?.record?.stage === 'queued', root)
+    const schema = { name: 'run_code', parameters: { properties: { code: {}, description: {}, sandbox_permissions: {}, justification: {} } } }
+    const request = { sessionId: state.target.id, tools: [schema] }
+    const visible = () => ctx.llm.forAdapter(request, new (class PiAiAdapter {})()).tools[0]
+    assert.equal(visible(), schema, 'a narrower session override can still request approval')
+    approval = 'never'
+    assert.equal(visible().parameters.properties.sandbox_permissions, undefined)
+    approval = 'ask'
+    mode = undefined
+    assert.equal(visible().parameters.properties.justification, undefined, 'full access by default')
+    mode = 'read-only'
+    assert.equal(visible(), schema, 'do not cache a previous permission preset')
+    reply(state.target)
+    await wait(() => phase(root) === 'succeeded', root)
+  })
   await check('queued', async ({ root, state, prompts, archived, manual, start, stop }) => {
     await manual()
     await wait(() => last(root)?.record?.stage === 'queued', root)
     const target = state.target.session
     const guard = args => state.guards.map(fn => fn({ agent: state.target, name: 'run_code', arguments: args })).find(Boolean)
     const bad = { code: 'inspect(1)', description: 'Inspect result', sandbox_permissions: 'workspace-write', justification: '' }
-    assert.match(guard(bad), /Remove both sandbox_permissions and justification/)
+    assert.equal(guard(bad), undefined, 'leave validation and structured error codes to the host')
     assert.equal(bad.justification, '')
     assert.equal(guard({ code: 'inspect(1)', description: 'Check' }), undefined)
     assert.equal(guard({ ...bad, justification: 'Required for the test' }), undefined)

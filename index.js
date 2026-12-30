@@ -1597,10 +1597,8 @@ function readPressureState(handle, projections, session) {
   return undefined
 }
 
-// A terminal failure cannot be downgraded by another tool error in the same turn.
-function blockFill(state, retryable = false) {
-  if (state.fillBlocked && state.fillErrorStep === null) return state
-  return { ...state, fillBlocked: true, fillReady: false, fillErrorStep: retryable ? state.step : null }
+function blockFill(state) {
+  return state.fillBlocked ? state : { ...state, fillBlocked: true, fillReady: false }
 }
 
 /** Register the pressure projection. */
@@ -1612,7 +1610,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
   }
   return projections.register({
     key: PROJECTION_KEY,
-    stateVersion: 16,
+    stateVersion: 17,
     stateSchema: { parse: (value) => value },
     wire: {
       viewSchema: { parse: (value) => value },
@@ -1669,7 +1667,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
       fillStep: 0,
       fillReady: false,
       fillBlocked: false,
-      fillErrorStep: null,
       inFillStep: false,
       inheritedEventCount: Number.isSafeInteger(inheritedEventCount) ? inheritedEventCount : 0,
       handoffPending: [],
@@ -1690,7 +1687,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             ? { ...state, handoffPending: [], handoffSucceeded: false, handoffFailed: false, handoffRecord: null, startup: null, newSessionId: null }
             : state
         case 'turn/start':
-          return { ...state, turn: Number(event.data?.turn) || state.turn, fillReady: false, fillBlocked: false, fillErrorStep: null, inFillStep: false }
+          return { ...state, turn: Number(event.data?.turn) || state.turn, fillReady: false, fillBlocked: false, inFillStep: false }
         case 'step/start':
           // event.data.step is the step index within one turn; the policy needs
           // the cumulative session step count, so count step/start events.
@@ -1760,12 +1757,8 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           const callId = String(message?.toolCallId ?? event.data?.callId ?? '')
           const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
           const handoff = pending.includes(callId)
-          const ordinary = !handoff && !state.inFillStep && error?.name !== 'AbortError'
-          if (failed) state = blockFill(state, ordinary)
-          // Parallel siblings settle in model order; only a later step can show recovery.
-          else if (ordinary && message?.isError === false && state.fillErrorStep !== null && state.step > state.fillErrorStep) {
-            return { ...state, fillBlocked: false, fillErrorStep: null }
-          }
+          // An ordinary tool error is input to the next step, not a terminal turn outcome.
+          if (failed && (handoff || state.inFillStep || error?.name === 'AbortError')) state = blockFill(state)
           if (!handoff) return state
           const handoffPending = pending.filter((id) => id !== callId)
           if (failed) return { ...state, handoffPending, handoffFailed: !state.handoffSucceeded }
@@ -2117,18 +2110,6 @@ export async function apply(ctx, rawConfig) {
         if (!eligible(session)) return
         if (exec.name === TOOL_NAME && !sessionEnabled(getConfig(), session)) return 'Session handoff is disabled for this Session.'
         if (blocked(session)) return 'This Session is handing off or has already handed off. Stop here.'
-        // Report the exact correction on the first bad PTC request. Never
-        // manufacture an escalation reason or rewrite the call for execution.
-        if (exec.name === 'run_code' && starting(session) && sessionEnabled(getConfig(), session)) {
-          const { sandbox_permissions: mode, justification } = exec.arguments ?? {}
-          if ((mode !== undefined || justification !== undefined) &&
-              (mode === undefined || typeof justification !== 'string' || !justification.trim())) {
-            return getConfig().language === 'en'
-              ? 'run_code did not execute. Remove both sandbox_permissions and justification for ordinary work. Only request permitted escalation with a non-empty reason. Do not repeat the rejected arguments.'
-              : 'run_code 未执行。普通操作请同时删除 sandbox_permissions 和 justification。只有确需且允许提权时才传入两项并写明理由。请勿重复提交已拒绝的参数。'
-          }
-        }
-        return
       }))
     }
 
@@ -2137,7 +2118,15 @@ export async function apply(ctx, rawConfig) {
         fill = installSessionFill(ctx, getConfig, getPressureState, session => blocked(session))
         return fill
       })
-      install('content redaction', () => installContentRedaction(ctx, getConfig))
+      install('pi-ai request processing', () => installContentRedaction(ctx, getConfig, sessionId => {
+        const session = serviceOf(ctx, 'agents')?.get?.(sessionId)?.session
+        if (!session) return false
+        if (fill?.active(session)) return true // The fill guard never admits escalation.
+        if (!getPressureState(session)?.startup?.source) return false
+        const policy = serviceOf(ctx, 'sandboxPolicy')
+        return serviceOf(ctx, 'approval')?.overrideOf?.(session) === 'never' ||
+          (policy?.overrideOf?.(session) ?? policy?.defaultMode) === 'danger-full-access'
+      }))
     }
 
     async function archiveWhenIdle(agent, sourceSeq) {

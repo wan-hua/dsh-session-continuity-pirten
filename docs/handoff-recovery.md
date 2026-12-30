@@ -18,7 +18,9 @@
 
 在等待整棵子代理树之前，插件先持久化 `waiting-workers`。这时还没有创建目标或冻结最终断点。记录包含原会话与目录、触发时间、失败轮和步骤、认领输入的 ID 和内容摘要、在途子代理及其状态。新增或重新激活的子代理更新等待清单。卸载插件只停止本次等待，不中断子代理。重新挂载后按原起点回读，核对父会话的结算通知或子代理本次运行的结束证据。重启后列表为空、上次运行遗留的完成记录，都不足以证明当前工作已完成。缺证时保留原会话并停止创建。
 
-投递后的 `model-started` 表示首个有效助手消息已到达，仍需确认结果。`resumed` 记录确认方式，`tool` 表示一次成功执行，`text` 表示收到独立文本答复。仅回查交接证据、申请交接或自动填充都不算恢复工作。两种确认均不自动证明业务目标达成。首轮参数校验失败时，插件提示同时移除不必要的沙箱参数，保留原有审批和权限校验，不代填提权理由。
+投递后的 `model-started` 表示首个有效助手消息已到达，仍需确认结果。`resumed` 记录确认方式，`tool` 表示一次成功执行，`text` 表示未尝试工作工具时收到独立文本答复。仅回查交接证据、申请交接或自动填充都不算恢复工作。两种确认均不自动证明业务目标达成。若工作工具全部失败，最后的文字说明可触发正常补步，但不确认接手、不归档来源。
+
+DSH 0.4.0-rc.1 的 PTC 注册表按运行时能力声明 `sandbox_permissions` 和 `justification`，即使会话不可能提权也可能出现这两个可选项。插件复用 pi-ai 适配前的 `llm:forAdapter` 处理，仅在交接目标已是全权限或明确禁用审批时，以及仅允许空操作的补步中，从模型侧声明副本移除这两项。宿主注册表和已提交参数不变。提供方若仍传空理由，宿主仍会拒绝并保留 `SANDBOX_ESCALATION_INVALID_ARGUMENT`。此接口是宿主内部实现，升级时需复测。
 
 断点为用户输入和工具结果分别分配约 3,000 和 3,500 个 UTF-16 码元。关键输入、近期状态和可读证据目录独立于长结果。子代理的最终报告先进入提示，完整回传保存在交接文档。超过总预算时按完整区块舍弃并保留缺项警告和完整路径。单条超长引文会标明节选。关键原文可按序号单独查询，减少与其他大型工具输出合并后再次遭到裁剪的风险。
 
@@ -79,6 +81,7 @@ node client-selftest.mjs
 node timing-selftest.mjs
 node ten-hop-selftest.mjs
 node gateway-host-selftest.mjs
+node gateway-host-selftest.mjs --ptc
 node handoff-tree-selftest.mjs --late-user
 node handoff-tree-selftest.mjs --reload
 node handoff-tree-selftest.mjs --fallback --two-hops

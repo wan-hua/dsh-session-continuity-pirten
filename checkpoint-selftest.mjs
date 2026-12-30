@@ -89,6 +89,11 @@ const started = events => events.reduce(observeStart, undefined)?.started === tr
 assert.ok(started([...opened, reply]))
 assert.ok(!started(opened))
 assert.ok(!started([...opened, { ...reply, type: 'assistant/attempt' }]))
+for (const args of ['{', '{}']) {
+  const call = { type: 'tool-call', id: 'c', name: 'read', arguments: args }
+  const attempt = { type: 'assistant/message', data: { turn: 1, message: { content: [call] } } }
+  assert.ok(!started([...opened, attempt, reply]), 'a missing result cannot be replaced by closing text')
+}
 for (const data of [
   { interrupted: true }, { turn: 2 }, { message: { content: text(' ') } },
   { message: { content: [{ type: 'reasoning', text: 'hidden' }] } },

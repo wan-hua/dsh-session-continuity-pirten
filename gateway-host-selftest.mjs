@@ -30,6 +30,9 @@ const task = 'Verify inventory. Do not publish. Return checked total + 1.'
 const proof = 'checked total = 36'
 const answer = 'Verified total plus one is 37.'
 const origin = 'https://handoff.invalid'
+const ptc = process.argv.includes('--ptc')
+const countCode = 'inspect(await tools.count_stock({}))'
+const fillCode = 'await tools.session_fill_step({"step": 2})'
 let scenario
 
 function stream(item) {
@@ -59,8 +62,9 @@ globalThis.fetch = async (url, init) => {
   const history = body.input.some(row => row.type === 'function_call_output')
   const count = s.requests.filter(r => r.old === old).length
   const byId = s.mode !== 'history' && old && (count >= 1 || s.first)
-  const byHistory = s.mode !== 'identity' && history
+  const byHistory = !ptc && s.mode !== 'identity' && history
   const rejected = byId || byHistory || s.mode === 'account'
+  if (ptc) s.schemas.push(body.tools.find(t => t.name === 'run_code')?.parameters)
   s.requests.push({ old, items: body.input.length, history, status: rejected ? 400 : 200 })
   if (s.requests.length > 4) throw new Error('Unexpected extra request')
   assert.equal(id, old ? s.source : s.target?.id)
@@ -75,10 +79,21 @@ globalThis.fetch = async (url, init) => {
   if (count === 0) assert.ok(!body.previous_response_id && !history && !body.input.some(row => row.role === 'assistant'))
   assert.ok(!('turn' in body) && !('step' in body))
   assert.ok(input.includes(task))
-  assert.equal(input.includes(proof), !s.first || count > 0)
+  const invalid = s.mode === 'invalid-args'
+  assert.equal(input.includes(proof), !invalid && (!s.first || count > 0))
+  if (ptc && (count === 0 || count === 2)) {
+    const id = count ? 'fill' : 'count'
+    if (count) assert.ok(input.includes('Session fill 2/3'))
+    const args = count ? { code: fillCode, description: 'Complete one session fill step' }
+      : { code: countCode, description: 'Count synthetic inventory' }
+    // A provider can ignore the schema. The host must still reject this request.
+    if (invalid && !count) Object.assign(args, { sandbox_permissions: 'workspace-write', justification: '' })
+    return stream({ type: 'function_call', call_id: 'call_' + id, id: 'fc_' + id, name: 'run_code',
+      arguments: JSON.stringify(args) })
+  }
   if (s.first && !count) return stream({ type: 'function_call', call_id: 'call_count', id: 'fc_count', name: 'count_stock', arguments: '{}' })
   return stream({ type: 'message', id: 'msg_total', role: 'assistant', status: 'completed',
-    content: [{ type: 'output_text', text: answer, annotations: [] }] })
+    content: [{ type: 'output_text', text: invalid ? 'The tool did not execute.' : answer, annotations: [] }] })
 }
 
 const { Context } = load('@deepseek-ai/cordis')
@@ -99,7 +114,24 @@ async function setup() {
   for (const name of ['session-data-persisted', 'session-store', 'session-projection', 'session-query', 'storage']) await mount(name)
   await mount('storage-json', { root: join(cwd, 'storage') })
   await mount('storage-domain', { backend: 'json' })
-  for (const name of ['workspace', 'system-prompt', 'tools', 'tool-registry-native', 'commands', 'agent', 'llm',
+  if (ptc) {
+    await mount('sandbox-policy', { mode: 'danger-full-access', workspaceRoot: cwd })
+    // Exercise the installed PTC dispatcher without evaluating any generated code.
+    await ctx.plugin(class extends load('@deepseek-ai/dsh-ptc-runtime').PtcRuntime {
+      language = 'typescript'
+      get sandboxMode() { return 'danger-full-access' }
+      get timeout() { return { defaultMs: 120000, maxMs: 600000 } }
+      resolve(request) { return { timeoutMs: this.timeout.defaultMs, ...request } }
+      async run({ program, bindings }) {
+        const tools = bindings.find(b => b.global === 'tools').functions
+        if (program === countCode) return { output: [{ type: 'text', text: await tools.count_stock({}) }] }
+        assert.equal(program, fillCode)
+        await tools.session_fill_step({ step: 2 })
+        return { output: [] }
+      }
+    })
+  }
+  for (const name of ['workspace', 'system-prompt', 'tools', ptc ? 'tool-registry-ptc' : 'tool-registry-native', 'commands', 'agent', 'llm',
     'agent-loop', 'fs-local', 'working-directory', 'llm-retry']) await mount(name)
   ctx.provide('credentials', { resolve: async () => ({ value: 'offline-fixture' }) })
   await mount('llm-pi-ai', { providers: { fixture: {
@@ -134,31 +166,45 @@ async function setup() {
     }
     if (s.id === scenario.target?.id && e.type === 'assistant/message') {
       const b = e.data.message.content[0]
-      if (scenario.first ? b.name === 'count_stock' : b.text === answer) scenario.actionAt ??= performance.now()
+      if (scenario.first ? b.name === (ptc ? 'run_code' : 'count_stock') : b.text === answer) scenario.actionAt ??= performance.now()
     }
     if (s.id === scenario.source && e.type === 'user/message' && e.data.source.kind === 'session-handoff' &&
         e.data.source.status !== 'pending') scenario.notice = e.data
   })
-  await ctx.plugin(plugin, { language: 'en', transcript: false, subagents: 'off' })
+  await ctx.plugin(plugin, { language: 'en', transcript: false, subagents: 'off', sessionFillEnabled: ptc, sessionFillThreshold: 3 })
 }
 
 async function check(mode, first = false) {
   const s = scenario = { mode, first, source: 'fixture-' + mode + (first ? '-first' : ''), limit: first ? 100 : 37,
-    created: 0, queued: 0, writes: 0, requests: [] }
+    created: 0, queued: 0, writes: 0, requests: [], schemas: [] }
   const root = await create(s.source)
   root.followup(createUserMessage({ content: [{ type: 'text', text: task }], source: { kind: 'user', rpcId: 'fixture' } }))
   for (let i = 0; i < 500 && !s.notice && !s.retry; i++) await delay(10)
   await root.whenIdle()
   assert.equal(s.retry, undefined)
   assert.ok(s.notice, 'no handoff, requests ' + JSON.stringify(s.requests))
-  const failed = mode === 'account' || mode === 'pinned'
+  const failed = mode === 'account' || mode === 'pinned' || mode === 'invalid-args'
   assert.equal(s.notice.source.status, failed ? 'failed' : 'succeeded', s.notice.content[0].text)
   await s.target.whenIdle()
   assert.equal(s.created, 1)
   assert.equal(s.queued, 1)
   assert.equal(s.writes, failed ? 0 : 1)
   assert.equal(s.requests.filter(r => r.old).length, first ? 1 : 2)
-  assert.equal(s.requests.filter(r => !r.old).length, mode === 'pinned' ? 0 : first && !failed ? 2 : 1)
+  assert.equal(s.requests.filter(r => !r.old).length, ptc ? 3 : mode === 'pinned' ? 0 : first && !failed ? 2 : 1)
+  if (ptc) {
+    const keys = schema => Object.keys(schema.properties).sort()
+    const full = ['code', 'description', 'justification', 'sandbox_permissions', 'timeoutMs']
+    const ordinary = ['code', 'description', 'timeoutMs']
+    assert.deepEqual(s.schemas.map(keys), [full, ordinary, ordinary, ordinary])
+    assert.ok(s.schemas.slice(1).every(schema => schema.additionalProperties === false))
+    assert.deepEqual(keys(ctx.get('tools').get('run_code', s.target).parameters), full)
+    const events = await s.target.session.readEvents()
+    const nested = events.filter(e => e.type === 'tool/ptc-dispatch').map(e => [e.data.name, e.data.isError])
+    if (failed) {
+      assert.equal(events.find(e => e.type === 'tool/result').data.error?.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
+      assert.deepEqual(nested, [['session_fill_step', false]])
+    } else assert.deepEqual(nested, [['count_stock', false], ['session_fill_step', false]])
+  }
   if (!failed) {
     assert.ok(s.actionAt >= s.failedAt)
     const record = s.notice.source.record
@@ -186,7 +232,7 @@ async function check(mode, first = false) {
     assert.equal(view.turn, 1)
     assert.equal(view.step, 1)
   }
-  if (!failed) {
+  if (!failed && !ptc) {
     const seq = log.find(e => e.type === 'user/message' && e.data.source.kind === 'user').seq
     const original = await ctx.get('tools').get('session_handoff_read').execute({ sessionId: root.id, seq },
       { agent: s.target, signal: new AbortController().signal })
@@ -197,10 +243,15 @@ async function check(mode, first = false) {
 }
 try {
   await setup()
-  for (const mode of ['identity', 'history', 'both']) await check(mode)
-  await check('identity', true)
-  await check('account', true)
-  await check('pinned', true)
+  if (ptc) {
+    await check('identity', true)
+    await check('invalid-args', true)
+  } else {
+    for (const mode of ['identity', 'history', 'both']) await check(mode)
+    await check('identity', true)
+    await check('account', true)
+    await check('pinned', true)
+  }
   console.log('gateway-host-selftest: ok')
 } finally {
   for (const handle of handles.reverse()) await handle.dispose()

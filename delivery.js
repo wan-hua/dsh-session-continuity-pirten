@@ -37,13 +37,18 @@ export function observeStart(state, event) {
     return { ...state, nested: { ...state.nested, [data.rootCallId]: ok || state.nested?.[data.rootCallId] === true } }
   }
   if (state.turn == null || data?.turn !== state.turn) return state
-  if (type === 'assistant/message' && state.admitted && validReply(data)) {
+  if (type === 'assistant/message' && state.admitted) {
+    const calls = data.message?.content?.filter(b => b.type === 'tool-call' && b.id && isWork(b.name)).map(b => b.id) ?? []
+    // Even malformed arguments rule out a text-only task, but never prove execution.
+    if (!validReply(data)) return calls.length ? { ...state, attemptedWork: true } : state
     const firstReplyAt = state.firstReplyAt ?? event.time ?? null
     const reply = { ...state, modelStarted: true, firstReplyAt }
-    if (isNaturalStop(data)) return { ...reply, started: true, confirmation: 'text' }
+    if (isNaturalStop(data)) {
+      if (state.attemptedWork) return { ...reply, failure: 'no successful tool result before closing reply' }
+      return { ...reply, started: true, confirmation: 'text' }
+    }
     // A narration accompanying a tool request is not an executed action.
-    const calls = data.message.content.filter(b => b.type === 'tool-call' && b.id && isWork(b.name)).map(b => b.id)
-    return { ...reply, calls, step: data.step ?? null, nested: {} }
+    return { ...reply, calls, attemptedWork: state.attemptedWork || calls.length > 0, step: data.step ?? null, nested: {} }
   }
   if (type === 'tool/result' && state.calls?.length && (data.step ?? null) === state.step) {
     const id = data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId

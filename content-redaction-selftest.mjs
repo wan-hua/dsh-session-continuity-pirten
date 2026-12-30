@@ -152,4 +152,25 @@ assert.equal(JSON.parse((await collect(afterDisabled))[0].block.arguments).passw
 dispose()
 assert.equal(llm.forAdapter, original)
 assert.deepEqual(events.eventNames(), [])
+
+const parameters = { type: 'object', required: ['code', 'description'], properties: {
+  code: { type: 'string' }, description: { type: 'string' }, sandbox_permissions: { type: 'string' }, justification: { type: 'string' },
+} }
+const ptc = { ...input, tools: [{ name: 'run_code', parameters }], purpose: 'agent' }
+const stop = installContentRedaction(ctx, () => config, id => id === 'local')
+for (const enabled of [true, false, true]) {
+  toggle(enabled)
+  const out = llm.forAdapter(ptc, pi)
+  assert.deepEqual(Object.keys(out.tools[0].parameters.properties), ['code', 'description'])
+  assert.equal(out.messages === messages, !enabled)
+  assert.equal(llm.forAdapter({ ...ptc, sessionId: 'other' }, pi).tools, ptc.tools)
+  assert.equal(llm.forAdapter(ptc, new DeepSeekAdapter()).tools, ptc.tools)
+  config.disabledSessionIds = ['local']
+  assert.equal(llm.forAdapter(ptc, pi).tools, ptc.tools)
+  config.disabledSessionIds = []
+}
+assert.ok(parameters.properties.sandbox_permissions)
+stop()
+assert.equal(llm.forAdapter, original)
+assert.deepEqual(events.eventNames(), [])
 console.log('content redaction selftest: ok')
