@@ -158,6 +158,12 @@ async function setup() {
   ctx.provide('sessionController', {
     async create({ sessionId }) {
       scenario.created++
+      if (scenario.mode === 'context') {
+        const source = ctx.get('agents').get(scenario.source).session
+        const input = (await source.readEvents()).find(e => e.type === 'user/message' && e.data.source.kind === 'user')
+        source.append('session/title', { title: 'Updated', messageSeqs: [input.seq],
+          source: { kind: 'provider', provider: 'session-title-all-prompts-llm', model: { provider: 'fixture', model: 'm' } } })
+      }
       scenario.target = await create(sessionId)
       return { sessionId }
     },
@@ -220,6 +226,7 @@ async function check(mode, first = false) {
     assert.ok(s.actionAt >= s.failedAt)
     const record = s.notice.source.record
     assert.equal(record.stage, 'resumed')
+    if (mode === 'context') assert.ok(log.some(e => e.type === 'session/title' && e.seq >= record.sourceEndExclusive))
     assert.equal(record.confirmation, first ? 'tool' : 'text')
     assert.ok(record.triggeredAt <= record.workersSettledAt && record.workersSettledAt <= record.snapshotStartedAt)
     assert.ok(record.snapshotStartedAt <= record.queuedAt && record.queuedAt <= record.firstReplyAt)

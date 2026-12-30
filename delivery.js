@@ -75,9 +75,24 @@ export function sourceRecord(events, session) {
   return notice?.data.source.record
 }
 
-export function changedSource(event) {
-  return event.type !== 'workspace/changes' && !/^plugin:timeline\/(?:request|report|failure)$/.test(event.type) &&
-    !(event.type === 'user/message' && event.data.source?.kind === 'session-handoff')
+export function changedSource(tail) {
+  const retries = new Set()
+  for (const { type, data } of tail) {
+    if (type === 'workspace/changes' || /^plugin:timeline\/(?:request|report|failure)$/.test(type) ||
+        (type === 'user/message' && data.source?.kind === 'session-handoff')) continue
+    if (type === 'session/title-llm-request' ||
+        (type === 'session/title' && ['provider', 'fallback'].includes(data.source?.kind))) continue
+    // DSH logs the retry itself. Only a matching, empty /handoff adds no new instructions.
+    if (type === 'command/run' && data.name === 'handoff' && data.source?.kind === 'user' &&
+        typeof data.args === 'string' && !data.args.trim() && typeof data.commandId === 'string' &&
+        data.commandId && !retries.has(data.commandId)) {
+      retries.add(data.commandId)
+      continue
+    }
+    if (type === 'command/done' && data.kind === 'success' && retries.delete(data.commandId)) continue
+    return true
+  }
+  return retries.size !== 0
 }
 
 export async function flush(sessions, session) {
@@ -256,7 +271,7 @@ export async function deliver({ ctx, session, record, payload, controller, query
     await select(id, model)
     await verifyRoute(target, true)
     guard()
-    if ((await session.readEvents(record.sourceEndExclusive)).some(changedSource)) throw new Error('Source changed before Timeline migration')
+    if (changedSource(await session.readEvents(record.sourceEndExclusive))) throw new Error('Source changed before Timeline migration')
     const copied = await transferTimeline({ timeline, session, sessionController: controller, targetId: id, events, resume })
     if (copied !== payload.timelineCopied) throw new Error('Timeline state changed')
     await flush(sessions, target.session)
@@ -264,7 +279,7 @@ export async function deliver({ ctx, session, record, payload, controller, query
     await verifyRoute(target, true)
     log = await targetLog(target, record)
     const tail = await session.readEvents(record.sourceEndExclusive)
-    if (tail.some(changedSource)) throw new Error('Source changed after the snapshot. Check later input and task state.')
+    if (changedSource(tail)) throw new Error('Source changed after the snapshot. Check later input and task state.')
     assertBlank(target, log)
   }
   guard()

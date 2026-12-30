@@ -1188,11 +1188,9 @@ async function performHandoff(options) {
     const end = session.seq
     if (end === sourceSeq) return agent.status !== sourceStatus
     if (!Number.isSafeInteger(sourceSeq) || !Number.isSafeInteger(end) || end < sourceSeq) return true
-    // Background reports and file-change accounting can arrive after the snapshot.
     try {
       const tail = await session.readEvents(sourceSeq, end)
-      return session.seq !== end || agent.status !== sourceStatus || tail.length !== end - sourceSeq ||
-        tail.some(changedSource)
+      return session.seq !== end || agent.status !== sourceStatus || tail.length !== end - sourceSeq || changedSource(tail)
     } catch { return true }
   }
   const staleWarning = en
@@ -2163,7 +2161,7 @@ export async function apply(ctx, rawConfig) {
         const end = session.seq
         if (Number.isSafeInteger(sourceSeq) && end !== sourceSeq) {
           const tail = await session.readEvents?.(sourceSeq, end)
-          if (!tail || session.seq !== end || (durableHost(ctx, session) && tail.some(changedSource)) ||
+          if (!tail || session.seq !== end || (durableHost(ctx, session) && changedSource(tail)) ||
             tail.some(e => (e.type === 'user/message' && e.data?.source?.kind !== 'session-handoff')
             || e.type === 'workspace-root/change'
             || /^(?:turn\/start|team\/task|goal\/change|timeline\/)/.test(e.type)

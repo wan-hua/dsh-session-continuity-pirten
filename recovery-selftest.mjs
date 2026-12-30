@@ -15,6 +15,7 @@ const failure = { status: 400, code: 'INVALID_REQUEST',
   message: 'This session has reached its limit of 17 turns. Start a new session to continue.' }
 const contextFailure = { code: 'PI_AI_ERROR',
   message: 'pirten API error (400): {"code":"invalid_request_error","message":"This session is approaching the context limit of 250K. Start a new session to continue. Completed turns will still count toward your pass rate.","type":"invalid_request_error"}' }
+const titleUpdate = { source: { kind: 'provider', provider: 'session-title-all-prompts-llm' }, title: 'Updated', messageSeqs: [2] }
 const model = { provider: 'offline', model: 'fixture' }
 const notices = agent => agent.events.filter(e => e.data?.source?.kind === 'session-handoff')
 const last = agent => notices(agent).at(-1)?.data.source
@@ -113,6 +114,7 @@ function fixture(name, config = {}) {
         if (state.mode === 'wrong-cwd') target.session.header.cwd = tmp
         if (state.mode === 'wrong-model') target.model.current = () => ({ ...model, model: 'wrong' })
         if (state.mode === 'late') source.session.append('plugin:timeline/tree', {})
+        if (state.updateTitle) source.session.append('session/title', titleUpdate)
         return { sessionId: state.mode === 'wrong-id' ? root.id : sessionId, agentPreset }
       },
       resolveAgent: id => ({ agent: agents.get(id) }),
@@ -151,7 +153,7 @@ function fixture(name, config = {}) {
       },
     },
   }
-  function manual(agent = root) { return command.handler({ agent, rawInput: 'continue inventory', signal }) }
+  function manual(agent = root, rawInput = 'continue inventory') { return command.handler({ agent, rawInput, signal }) }
   function limit(agent = root, error = failure) {
     return handlers.get('agent/request-finish')[0]({ agent, turn: 1, step: 2, reason: { kind: 'error', failure: error }, signal },
       () => { state.retry++; return { kind: 'retry' } })
@@ -245,8 +247,8 @@ try {
       waitForTreeWork: () => settled ? false : waiters.promise,
     }
     root.cancel = () => assert.fail('do not cancel the failed request')
-    root.session.append('turn/start', { turn: 1 })
-    root.session.append('user/message', user('task', 'Check inventory'))
+    startInventory(root)
+    state.updateTitle = true
     await limit(root, contextFailure)
     assert.equal(state.retry, 0)
     root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: contextFailure } })
@@ -268,7 +270,7 @@ try {
     assert.equal(view(root).workerWait, null)
     assert.equal(state.creates, 1)
     assert.equal(prompts.length, 1)
-    assert.match(prompts[0].content[0].text, /failed turn.*Check inventory/)
+    assert.match(prompts[0].content[0].text, /failed turn.*Report inventory/)
     assert.match(prompts[0].content[0].text, /context limit/i)
     assert.doesNotMatch(prompts[0].content[0].text, /turn limit|250K turns/i)
   })
@@ -455,6 +457,45 @@ try {
         await wait(() => phase(root) === 'succeeded', root)
       }
     }, { disabledSessionIds: ['disabled'], autoHandoff: name !== 'manual-only' })
+  }
+  const retry = { commandId: 'cmd-1', name: 'handoff', args: ' ', source: { kind: 'user' } }
+  const run = changes => ['command/run', { ...retry, commandId: 'previous', args: '', ...changes }]
+  const done = ['command/done', { commandId: 'previous', kind: 'success' }]
+  for (const [allowed, ...history] of [
+    [true, run(), done], // The command was acknowledged before its detached delivery failed.
+    [false, run({ name: 'clear' }), done],
+    [false, run({ args: 'change the task' }), done],
+    [false, run()],
+    [false, done],
+    [false, ['user/message', user('late', 'Stop')]],
+  ]) {
+    await check('wrong-model', async ({ root, state, limit, manual, archived, prompts }) => {
+      startInventory(root)
+      state.updateTitle = true
+      await limit(root, contextFailure)
+      root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: contextFailure } })
+      await wait(() => phase(root) === 'failed', root)
+      const { stage, target, requestId } = last(root).record
+      assert.equal(stage, 'created')
+      assert.equal(state.target.session.seq, 0)
+      state.target.model.current = () => model
+      const previous = last(root)
+      for (const event of history) root.session.append(...event)
+      root.session.append('command/run', retry)
+      const result = await manual(root, retry.args)
+      assert.equal(result.kind, 'success')
+      root.session.append('command/done', { commandId: retry.commandId, ...result })
+      await wait(() => last(root) !== previous && phase(root) !== 'pending', root)
+      assert.equal(state.creates, 1)
+      assert.equal(phase(root), allowed ? 'succeeded' : 'failed')
+      assert.equal(prompts.length, allowed ? 1 : 0)
+      if (allowed) {
+        assert.equal(prompts[0].sessionId, target)
+        assert.equal(prompts[0].requestId, requestId)
+        await wait(() => archived.length === 1, root)
+      }
+      assert.deepEqual(archived, allowed ? [root.id] : [])
+    })
   }
   for (const name of ['wrong-id', 'wrong-cwd', 'wrong-preset', 'wrong-model', 'inherited', 'busy', 'late', 'failed-start']) {
     await check(name, async ({ root, state, manual, archived, prompts }) => {
