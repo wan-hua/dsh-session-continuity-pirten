@@ -47,6 +47,7 @@ class Offline extends LlmAdapter {
     const n = (calls.get(id) ?? 0) + 1
     calls.set(id, n)
     const messages = request.messages.flatMap(m => m.content.map(b => b.text)).join('\n')
+    assert.doesNotMatch(messages, /<session-pressure\b/)
     let block
     if (id === 'root') {
       block = text('The host owns the verified limit handoff.')
@@ -94,7 +95,7 @@ async function test() {
   let root, fresh
   ctx.provide('sessionController', {
     async create({ sessionId }) {
-      assert.equal(ended.length, 1, 'the manual handoff waits for the original child to settle')
+      assert.equal(ended.length, 1, 'the server-limit handoff waits for the original child to settle')
       assert.equal(root.status, 'idle')
       fresh = await create(sessionId)
       return { sessionId: fresh.id }
@@ -119,6 +120,7 @@ async function test() {
   })
   ctx.on('workspace/session-archived', () => archived.resolve())
   const settings = { language: 'en', handoffDir, subagentMaxItems: 0, subagentChars: 250 }
+  if (longChild) settings.stepsThreshold = 1 // A saved legacy threshold must not restart the child.
   const fiber = await ctx.plugin(plugin, settings)
   root = await create('root')
   const now = Date.now()
@@ -145,45 +147,43 @@ async function test() {
     const from = root.session.seq
     await ctx.get('sessions').flush(root.session)
     await fiber.dispose()
-      await ctx.get('sessions').flush(root.session)
-      await fiber.dispose()
-      const restored = Promise.withResolvers()
-      const off = ctx.on('session/event', (s, e) => {
-        if (s.id === 'root' && e.seq >= from && e.data.source?.record?.stage === 'waiting-workers') restored.resolve()
-      })
-      await ctx.plugin(plugin, settings)
-      await Promise.race([restored.promise, archived.promise])
-      off()
-      const after = ctx.get('sessionProjections').getProjections(root.session, ['sessionHandoffPressure']).values.sessionHandoffPressure
-      assert.deepEqual(after.workerWait.workers, view.workerWait.workers)
-      assert.equal(after.workerWait.since, view.workerWait.since)
-    }
-    assert.equal(admissions.length, 0)
-    if (lateUser) root.followup(createUserMessage({ content: [text('late user input')], source: { kind: 'user' } }))
-    waiting.resolve()
-    await old.result
-    await (lateUser ? succeeded.promise : archived.promise)
-    if (lateUser) {
-      await root.whenIdle()
-      // The success notice is published before the durability barrier returns.
-      await ctx.get('sessions').flush(root.session)
-      assert.equal(root.inbox.nextTurn[0].content[0].text, 'late user input')
-      assert.doesNotMatch(admissions[0], /late user input/)
-    }
-    assert.deepEqual(ctx.get('workspaceRegistry').archivedSessionIds, lateUser ? [] : ['root'])
-    assert.equal(admissions.length, 1)
-    assert.match(admissions[0], /Start with timeline_pull\b/)
-    assert.match(admissions[0], /Use timeline_read only\b/)
-    assert.match(admissions[0], /Do not rebuild\b/)
-    assert.ok(admissions[0].indexOf('timeline_pull') < admissions[0].indexOf('timeline_read'), 'Timeline recovery starts with the selected tree\'s pending work')
-    assert.match(admissions[0], /Omit .*optional .*empty strings/)
-    assert.match(admissions[0], /omit sandbox_permissions.*justification/i)
-    assert.match(admissions[0], /validation .*correct .*retry.*Never retry unchanged/i)
-    assert.match(admissions[0], /final parser result/)
-    assert.doesNotMatch(admissions[0], /Source changed|end of evidence|request interruption/)
-    const files = (await readdir(handoffDir)).filter(n => n.endsWith('-root.md'))
-    assert.equal(files.length, 1)
-    assert.match(await readFile(join(handoffDir, files[0]), 'utf8'), /end of evidence/)
+    const restored = Promise.withResolvers()
+    const off = ctx.on('session/event', (s, e) => {
+      if (s.id === 'root' && e.seq >= from && e.data.source?.record?.stage === 'waiting-workers') restored.resolve()
+    })
+    await ctx.plugin(plugin, settings)
+    await Promise.race([restored.promise, archived.promise])
+    off()
+    const after = ctx.get('sessionProjections').getProjections(root.session, ['sessionHandoffPressure']).values.sessionHandoffPressure
+    assert.deepEqual(after.workerWait.workers, view.workerWait.workers)
+    assert.equal(after.workerWait.since, view.workerWait.since)
+  }
+  assert.equal(admissions.length, 0)
+  if (lateUser) root.followup(createUserMessage({ content: [text('late user input')], source: { kind: 'user' } }))
+  waiting.resolve()
+  await old.result
+  await (lateUser ? succeeded.promise : archived.promise)
+  if (lateUser) {
+    await root.whenIdle()
+    // The success notice is published before the durability barrier returns.
+    await ctx.get('sessions').flush(root.session)
+    assert.equal(root.inbox.nextTurn[0].content[0].text, 'late user input')
+    assert.doesNotMatch(admissions[0], /late user input/)
+  }
+  assert.deepEqual(ctx.get('workspaceRegistry').archivedSessionIds, lateUser ? [] : ['root'])
+  assert.equal(admissions.length, 1)
+  assert.match(admissions[0], /Start with timeline_pull\b/)
+  assert.match(admissions[0], /Use timeline_read only\b/)
+  assert.match(admissions[0], /Do not rebuild\b/)
+  assert.ok(admissions[0].indexOf('timeline_pull') < admissions[0].indexOf('timeline_read'), 'Timeline recovery starts with the selected tree\'s pending work')
+  assert.match(admissions[0], /Omit .*optional .*empty strings/)
+  assert.match(admissions[0], /omit sandbox_permissions.*justification/i)
+  assert.match(admissions[0], /validation .*correct .*retry.*Never retry unchanged/i)
+  assert.match(admissions[0], /final parser result/)
+  assert.doesNotMatch(admissions[0], /Source changed|end of evidence|request interruption/)
+  const files = (await readdir(handoffDir)).filter(n => n.endsWith('-root.md'))
+  assert.equal(files.length, 1)
+  assert.match(await readFile(join(handoffDir, files[0]), 'utf8'), /end of evidence/)
   assert.equal(started.length, 1, 'high local subagent steps do not start a replacement child')
   assert.equal(started[0].provider, fork ? 'fork' : 'spawn')
   assert.equal(started[0].parentSessionId, 'root')
