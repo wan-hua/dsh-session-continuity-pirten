@@ -4,7 +4,7 @@ import { installSessionFill } from './session-fill.js'
 const user = { id: 'user', source: { kind: 'user' } }
 const runtime = { id: 'context', source: { kind: 'runtime-context' } }
 
-function fixture() {
+function fixture(ptc = false) {
   const config = { sessionFillEnabled: true, sessionFillThreshold: 3, disabledSessionIds: [] }
   const state = { turn: 1, fillScope: 'main', fillReady: true, fillStep: 1 }
   const hooks = new Map()
@@ -19,7 +19,11 @@ function fixture() {
     register(tool) { this.tool = tool; return () => delete this.tool },
     restrict(filter) { this.filter = filter; return () => delete this.filter },
     guard(check) { this.check = check; return () => delete this.check },
-    get() { return this.tool },
+    get(name) {
+      if (ptc) return name === 'run_code' ? { name } : undefined
+      return this.getRegistration(name)
+    },
+    getRegistration(name) { return name === this.tool?.name ? this.tool : undefined },
   }
   const inbox = {
     nextTurn: [], nextStep: [],
@@ -110,6 +114,52 @@ function fixture() {
   f.clean()
 }
 
+{
+  const f = fixture(true)
+  const guard = (code, args) => f.tools.check({ name: 'run_code', arguments: { code, ...args } })
+  f.replyEnd()
+  for (const step of [1, 2]) {
+    const code = `await tools.session_fill_step({"step": ${step}})`
+    const prompt = f.inbox.nextStep[0].content[0].text
+    assert.ok(prompt.includes('run_code') && prompt.includes(code))
+    assert.ok(guard(code), 'a queued prompt is not an admitted step')
+    await f.openFill(step)
+    assert.equal(guard(code), undefined)
+    assert.equal(guard(`await tools.session_fill_step({step:${step}});`), undefined)
+    assert.ok(guard(code, { sandbox_permissions: 'danger-full-access' }))
+    assert.equal(f.tools.check({ name: 'session_fill_step' }), undefined)
+    assert.ok(f.tools.check({ name: 'agent_local' }))
+    for (const other of [undefined, 1, `${code}; ${code}`, `other(); ${code}`, `${code}; other()`,
+      'await tools.session_fill_step({step: 0})', 'await tools.session_fill_step({step: 3})',
+      `await tools.session_fill_step({step: ${step}, extra: other()})`, `await tools.session_fill_step({step: ${step}+0})`]) {
+      assert.ok(guard(other), `unrelated PTC code must not run: ${other}`)
+    }
+    await f.execute({ step }, () => {})
+    assert.ok(guard(code), 'do not reopen the program after a successful call')
+    f.stop()
+  }
+  f.clean()
+}
+
+for (const change of [f => { delete f.tools.getRegistration }, f => { f.tools.getRegistration = () => ({}) }, f => { f.tools.get = () => undefined }]) {
+  const f = fixture(true)
+  change(f)
+  f.replyEnd()
+  assert.deepEqual(f.calls, [], 'both the program entry and our own binding must be visible')
+  f.clean()
+}
+
+{
+  const f = fixture(true)
+  f.end()
+  await f.idle()
+  f.start()
+  const messages = f.claim()
+  f.tools.getRegistration = () => undefined
+  assert.deepEqual(await f.enter(messages), { kind: 'enter', messages: [] }, 'recheck PTC binding before admission')
+  f.clean()
+}
+
 for (const change of [
   f => { f.config.sessionFillEnabled = false }, f => { f.state.fillScope = null },
   f => { f.config.sessionFillEnabled = false; f.config.sessionFillSubagents = true; f.state.fillScope = 'subagent' },
@@ -142,6 +192,7 @@ for (const change of [
     await f.openFill(step)
     assert.deepEqual(f.tools.filter, { allow: [] })
     assert.ok(f.tools.check({ name: 'agent_local' }))
+    assert.ok(f.tools.check({ name: 'run_code', arguments: { code: `await tools.session_fill_step({step:${step}})` } }))
     assert.equal(f.tools.check({ name: 'session_fill_step' }), undefined)
     let concluded = false
     await f.execute({ step }, () => { concluded = true })
@@ -155,8 +206,8 @@ for (const change of [
   f.clean()
 }
 
-{
-  const f = fixture()
+for (const ptc of [false, true]) {
+  const f = fixture(ptc)
   f.state.fillScope = 'subagent'
   const id = f.agent.session.id
   const text = text => ({ type: 'text', text })
@@ -184,7 +235,7 @@ for (const change of [
   }
   assert.deepEqual(edits, [])
   deliver()
-  const end = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'tool-call', name: 'session_fill_step' }] }
+  const end = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'tool-call', name: ptc ? 'run_code' : 'session_fill_step' }] }
   assert.deepEqual(f.dispose.settle(end).lastAssistantMessage, answer)
   assert.equal(f.dispose.settle(end), end, 'a settled activation must not reuse the old reply')
   deliver()

@@ -1,4 +1,4 @@
-// Real DSH drivers, tool registry, local children and persisted events; only the model is offline.
+// Real DSH drivers, registries, local children and persisted events; offline model and PTC runtime.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -12,13 +12,19 @@ if (!home) {
   console.log('session-fill-host-selftest: skipped (requires installed DSH)')
   process.exit(0)
 }
-if (!process.versions.electron && home.includes('app.asar')) {
-  const run = spawnSync(process.env.DSH_NODE_EXECUTABLE, process.argv.slice(1), {
-    stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-  })
-  if (run.error) throw run.error
-  process.exit(run.status ?? 1)
+const mode = process.argv[2]
+const desktop = home.includes('app.asar') && !process.versions.electron
+if (!mode || desktop) {
+  for (const registry of mode ? [mode] : ['native', 'ptc']) {
+    const run = spawnSync(desktop ? process.env.DSH_NODE_EXECUTABLE : process.execPath, [process.argv[1], registry], {
+      stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    })
+    if (run.error) throw run.error
+    if (run.status !== 0) process.exit(run.status ?? 1)
+  }
+  process.exit(0)
 }
+const ptc = mode === 'ptc'
 
 globalThis.fetch = () => { throw new Error('No network in this test') }
 const load = createRequire(join(home, 'package.json'))
@@ -35,6 +41,20 @@ let toolRuns = 0
 const text = text => ({ type: 'text', text })
 const user = value => createUserMessage({ source: { kind: 'user' }, content: [text(value)] })
 
+// Exercise the real SDK binding, guards and nested dispatch without evaluating model code.
+class FillRuntime extends load('@deepseek-ai/dsh-ptc-runtime').PtcRuntime {
+  language = 'typescript'
+  resolve(request) { return { ...request, timeoutMs: null } }
+  async run({ program, bindings }) {
+    const tools = bindings.find(b => b.global === 'tools').functions
+    assert.deepEqual(Object.keys(tools), ['session_fill_step'])
+    const match = /^await tools\.session_fill_step\((\{"step": \d+\})\)$/.exec(program)
+    assert.ok(match, program)
+    await tools.session_fill_step(JSON.parse(match[1]))
+    return { output: [] }
+  }
+}
+
 class Offline extends LlmAdapter {
   async listModels(provider) { return [{ provider, id: 'offline', name: 'Offline' }] }
   async *stream({ sessionId, messages, tools }) {
@@ -42,11 +62,19 @@ class Offline extends LlmAdapter {
     calls.set(sessionId, steps)
     assert.ok(steps.length < 10, 'unexpected fill loop')
     let block = text(`answer:${sessionId}`)
-    if (tools.some(t => t.name === 'session_fill_step')) {
-      const prompt = messages.findLast(m => m.source?.kind === 'session-fill')
+    const prompt = messages.findLast(m => m.role === 'assistant' || m.source?.kind === 'session-fill')
+    if (prompt?.source?.kind === 'session-fill') {
+      assert.deepEqual(tools.map(t => t.name), [ptc ? 'run_code' : 'session_fill_step'])
       const step = Number(prompt.content[0].text.match(/"step":\s*(\d+)/)[1])
       steps.push(step)
-      block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'session_fill_step', arguments: JSON.stringify({ step }) }
+      const args = { step }
+      if (ptc) {
+        const [, description, code] = prompt.content[0].text.match(/run_code once with description "([^"]+)" and exactly this code: `([^`]+)`/)
+        assert.match(JSON.stringify(messages.filter(m => m.role === 'system')), /session_fill_step/)
+        block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'run_code', arguments: JSON.stringify({ code, description }) }
+      } else {
+        block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'session_fill_step', arguments: JSON.stringify(args) }
+      }
     } else if (sessionId === 'tool-middle' && !steps.length) {
       steps.push('tool')
       block = { type: 'tool-call', id: 'noop', name: 'host_noop', arguments: '{}' }
@@ -82,7 +110,8 @@ async function test() {
   for (const name of ['session-data-persisted', 'session-store', 'session-projection', 'session-query', 'storage']) await mount(name)
   await mount('storage-json', { root: join(cwd, 'storage') })
   await mount('storage-domain', { backend: 'json' })
-  for (const name of ['workspace', 'system-prompt', 'tools', 'tool-registry-native', 'commands', 'agent', 'llm', 'agent-loop',
+  if (ptc) await ctx.plugin(FillRuntime)
+  for (const name of ['workspace', 'system-prompt', 'tools', `tool-registry-${mode}`, 'commands', 'agent', 'llm', 'agent-loop',
     'fs-local', 'working-directory', 'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process']) await mount(name)
   ctx.get('llm').registerAdapter(['offline'], new Offline())
   ctx.get('tools').register({
@@ -104,12 +133,22 @@ async function test() {
   const root = await create('root')
   root.followup(user('hello'))
   await root.whenIdle()
+  assert.deepEqual(errors, [])
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2])
+  if (ptc) {
+    const events = root.session.snapshotEvents()
+    const nested = events.filter(e => e.type === 'tool/ptc-dispatch' && e.data.name === 'session_fill_step')
+    assert.deepEqual(nested.map(e => e.data.arguments.step), [1, 2])
+    assert.ok(nested.every(e => !e.data.isError))
+    assert.equal(events.at(-1).data.reason.kind, 'completed')
+  }
   root.followup(user('continue'))
   await root.whenIdle()
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2, 'answer'])
 
-  for (const id of ['no-finish', 'usage-after-finish', 'tool-middle']) {
+  const cases = ['no-finish', 'usage-after-finish']
+  if (!ptc) cases.push('tool-middle')
+  for (const id of cases) {
     const shaped = await create(id)
     shaped.followup(user('go'))
     await shaped.whenIdle()
@@ -120,7 +159,7 @@ async function test() {
     const answerEnd = events.findIndex(e => e.type === 'step/end' && e.data.step === (id === 'tool-middle' ? 2 : 1))
     assert.ok(queued >= 0 && queued < answerEnd, id)
   }
-  assert.equal(toolRuns, 1)
+  assert.equal(toolRuns, ptc ? 0 : 1)
 
   for (const late of [false, true]) {
     config.sessionFillEnabled = false
@@ -159,7 +198,7 @@ async function test() {
     assert.doesNotMatch(notice, /It left no closing message/)
   }
   assert.deepEqual(errors, [])
-  console.log('session fill host selftest: ok')
+  console.log(`session fill host selftest (${mode}): ok`)
 }
 
 const timeout = setTimeout(() => { console.error('Timeout', calls, errors); process.exit(1) }, 15000)

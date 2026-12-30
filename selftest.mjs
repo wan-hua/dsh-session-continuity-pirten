@@ -12,12 +12,10 @@ const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'ut
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
-assert.equal(defaults.turnsThreshold, 30)
-assert.equal(defaults.stepsThreshold, 900)
-assert.equal(defaults.contextThreshold, 0.85)
-assert.equal(defaults.contextTokensThreshold, 160000)
-assert.equal(defaults.outputTokensEnabled, true)
-assert.equal(defaults.outputTokensThreshold, 60000)
+assert.equal(defaults.autoHandoff, true)
+for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled', 'outputTokensEnabled', 'turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold', 'outputTokensThreshold', 'coldCacheBoost']) {
+  assert.equal(Object.hasOwn(defaults, key), false, key + ' is no longer a local handoff trigger')
+}
 assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionFillEnabled, false)
 assert.equal(defaults.sessionFillThreshold, 20)
@@ -34,22 +32,15 @@ if (Config === undefined) {
   assert.equal(Config.dict.disabledSessionIds.meta.hidden, true)
   assert.deepEqual(fields.disabledSessionIds.get(), [])
   assert.deepEqual(Config({ disabledSessionIds: ['session-a', 'session-a'] }).disabledSessionIds.get(), ['session-a', 'session-a'])
-  assert.equal(fields.outputTokensEnabled.get(), true)
-  assert.equal(fields.outputTokensThreshold.get(), 60000)
-  for (const outputTokensThreshold of [0, -1, 1.5, '60000']) {
-    assert.throws(() => Config({ outputTokensThreshold }), { name: 'ValidationError' })
+  for (const key of ['turnsEnabled', 'stepsEnabled', 'contextEnabled', 'outputTokensEnabled', 'turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold', 'outputTokensThreshold', 'coldCacheBoost']) {
+    assert.equal(Object.hasOwn(Config.dict, key), false, key + ' is not a live setting')
   }
-  const thresholds = ['turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold']
-  for (const key of thresholds) assert.equal(fields[key].get(), undefined, `${key} stays unset until runtime normalization`)
   const configured = Config({ ...defaults })
   assert.deepEqual(Object.fromEntries(Object.entries(configured).filter(([key]) => key in defaults).map(([key, field]) => [key, field.get()])), defaults)
-  assert.equal(Config({ turnsUrgent: 22 }).turnsThreshold.get(), undefined, 'legacy urgent does not populate the new explicit field')
-  assert.equal(Config({ turnsThreshold: 30, turnsUrgent: 22 }).turnsThreshold.get(), 30, 'explicit new threshold wins even when equal to the built-in default')
   for (const [key, value] of Object.entries({
-    turnsEnabled: 'no', stepsEnabled: 'no', contextEnabled: 'no', outputTokensEnabled: 'no',
     sessionFillEnabled: 'no', sessionFillThreshold: 0,
     contentRedactionEnabled: 'no',
-    turnsThreshold: 0, stepsThreshold: 1.5, contextThreshold: 1.1, contextTokensThreshold: 0, contextUrgent: 1.1, coldCacheBoost: 5, handoffDir: ' ', language: 'bad',
+    handoffDir: ' ', language: 'bad',
     handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
@@ -354,7 +345,7 @@ assert.ok(projection, 'projection registered')
 assert.ok(tool, 'tool registered')
 assert.ok(command, 'handoff command registered')
 assert.equal(command.name, 'handoff')
-assert.ok(pressureContext, 'pressure context registered')
+assert.equal(pressureContext, undefined, 'local counters must not be injected as a system prompt')
 assert.equal(tool.name, 'session_handoff')
 assert.deepEqual(tool.parameters.required, ['summary', 'nextPrompt'])
 assert.ok(tool.output.schema.properties.transcriptPath, 'output schema declares transcriptPath')
@@ -387,7 +378,7 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.outputTokens, 200)
-assert.equal(projection.stateVersion, 13)
+assert.equal(projection.stateVersion, 16)
 {
   const message = (s, usage) => projection.apply(s, { type: 'assistant/message', data: { usage } })
   for (const usage of [undefined, { totalTokens: 90000 }, { outputTokens: -1 }, { outputTokens: Infinity }]) {
@@ -396,22 +387,15 @@ assert.equal(projection.stateVersion, 13)
   const next = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
   const below = message(next, { outputTokens: 59799 })
   assert.equal(below.outputTokens, 59999)
-  assert.equal(projection.wire.view(below).level, 'normal')
-  updateSettings({ contextEnabled: false })
+  assert.equal(projection.wire.view(below).outputTokens, 59999)
   const at = message(below, { outputTokens: 1 })
   const view = projection.wire.view(at)
   assert.equal(view.outputTokens, 60000)
-  assert.equal(view.outputTokensThreshold, 60000)
-  assert.deepEqual(view.metrics.at(-1), { id: 'outputTokens', enabled: true, value: 60000, threshold: 60000 })
-  assert.equal(view.level, 'required')
-  assert.match(view.reason, /output/i)
-  updateSettings({ outputTokensEnabled: false })
-  const disabled = projection.wire.view(message(at, { outputTokens: 1 }))
-  assert.equal(disabled.outputTokens, 60001)
-  assert.equal(disabled.level, 'normal')
-  updateSettings({ outputTokensEnabled: true, outputTokensThreshold: 60001 })
-  assert.equal(projection.wire.view(at).level, 'normal')
-  updateSettings(defaults)
+  assert.equal(view.step, below.step)
+  assert.equal(Object.hasOwn(view, 'outputTokensThreshold'), false)
+  assert.equal(Object.hasOwn(view, 'level'), false)
+  assert.equal(Object.hasOwn(view, 'reason'), false)
+  assert.equal(Object.hasOwn(view, 'metrics'), false)
 }
 const naturalStop = {
   interrupted: false,
@@ -462,17 +446,43 @@ const nextTurnText = projection.apply(
 )
 assert.equal(nextTurnText.fillBlocked, false, 'a new turn clears the truncation block')
 assert.equal(nextTurnText.fillReady, true, 'a new turn can fill after a natural stop')
-const toolErrorTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
-const toolError = projection.apply(toolErrorTurn, {
-  type: 'tool/result',
-  data: { error: { name: 'tool-failed' }, message: { toolCallId: 'tool-error' } },
-})
-assert.equal(toolError.fillBlocked, true, 'a tool error blocks filling for the turn')
-assert.equal(projection.apply(toolError, { type: 'assistant/message', data: naturalStop }).fillReady, false, 'a later natural stop cannot fill after a tool error')
+{
+  const step = s => projection.apply(s, { type: 'step/start', data: {} })
+  const stop = s => projection.apply(step(s), { type: 'assistant/message', data: naturalStop })
+  const result = (s, data) => projection.apply(s, { type: 'tool/result', data })
+  const success = s => result(s, { message: { toolCallId: 'ok', isError: false } })
+  const fail = s => result(s, { message: { toolCallId: 'bad', isError: true } })
+  const fill = s => projection.apply(s, { type: 'user/message', data: { source: { kind: 'session-fill' } } })
+  const failed = result(folded, { error: { name: 'tool-failed' }, message: { toolCallId: 'bad' } })
+  assert.equal(failed.fillBlocked, true)
+  assert.equal(stop(failed).fillReady, false, 'text alone does not recover a tool error')
+  assert.equal(stop(success(failed)).fillReady, false, 'a parallel sibling cannot recover an error')
+  assert.equal(stop(result(step(failed), { error: null })).fillReady, false, 'no explicit success')
+  assert.equal(stop(success(fill(step(failed)))).fillReady, false, 'a fill result is not ordinary recovery')
+  const recovered = success(step(failed))
+  assert.equal(recovered.fillBlocked, false, 'a later successful tool result clears the ordinary block')
+  assert.equal(recovered.fillReady, false, 'recovery still needs a natural stop')
+  assert.equal(stop(recovered).fillReady, true)
+  assert.equal(stop(success(fail(recovered))).fillReady, false, 'a fresh failure blocks its whole batch')
+  assert.equal(stop(result(folded, { error: null })).fillReady, true, 'null error alone is not failure')
+  assert.equal(stop(result(step(failed), { error: null, message: { isError: false } })).fillReady, true)
+
+  const handoff = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'bad' } })
+  for (const blocked of [
+    maxTokens, fail(fill(step(folded))), fail(handoff),
+    result(failed, { error: { name: 'AbortError' } }),
+    projection.apply(failed, { type: 'assistant/message', data: { ...naturalStop, interrupted: true } }),
+    projection.apply(failed, { type: 'user/message', data: { source: { kind: 'session-handoff', status: 'failed' } } }),
+    projection.apply(failed, { type: 'tool/ptc-dispatch', data: { name: 'session_handoff', isError: true } }),
+  ]) {
+    const retried = fail(step(blocked))
+    assert.equal(stop(success(step(retried))).fillReady, false, 'ordinary retries cannot clear a terminal failure')
+  }
+}
 const inheritedBoundary = [0, 1, 2].reduce((current, seq) => projection.apply(current, {
   type: 'step/start', seq, data: { turn: 1, step: seq + 1 },
 }), projection.init({ ...session.header, origin: 'subagent' }, 2))
-assert.equal(inheritedBoundary.step, 3, 'inherited steps still count toward pressure')
+assert.equal(inheritedBoundary.step, 3, 'inherited steps remain available as diagnostics')
 assert.equal(inheritedBoundary.fillStep, 1, 'the first step at the inherited-event boundary is owned')
 assert.equal(projection.wire.view(inheritedBoundary).fillStep, 1)
 assert.equal(projection.wire.view(inheritedBoundary).fillScope, 'subagent')
@@ -480,7 +490,7 @@ const forkOutput = [59999, 1].reduce((current, outputTokens, seq) => projection.
   type: 'assistant/message', seq, data: { usage: { outputTokens } },
 }), projection.init({ ...session.header, origin: 'subagent' }, 1))
 assert.equal(forkOutput.outputTokens, 1, 'a fork counts only its own output, starting at the inherited-event boundary')
-assert.equal(projection.wire.view(forkOutput).level, 'normal')
+assert.equal(Object.hasOwn(projection.wire.view(forkOutput), 'level'), false)
 assert.ok(!Object.hasOwn(folded, 'cacheReadTokens'))
 assert.ok(!Object.hasOwn(folded, 'reportedPromptTokens'))
 assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCacheHit 800/1800, got ${folded.lastCacheHit}`)
@@ -497,16 +507,16 @@ assert.ok(Math.abs(folded.lastCacheHit - 800 / 1800) < 0.0001, `expected lastCac
   assert.equal(stringThreshold.fillEnabled, false, 'numeric strings do not enable filling')
   assert.equal(stringThreshold.fillThreshold, 20, 'invalid string threshold falls back to the default')
   updateSettings(defaults)
-  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: 4, stepsEnabled: false })
+  updateSettings({ sessionFillEnabled: true, sessionFillThreshold: 4 })
   const nextTurn = projection.apply(folded, { type: 'turn/start', data: { turn: 2 } })
   const nextStep = projection.apply(nextTurn, { type: 'step/start', data: { turn: 2, step: 1 } })
   const current = projection.wire.view(nextStep)
   assert.equal(current.fillEnabled, true)
   assert.equal(projection.wire.view(inheritedBoundary).fillEnabled, true)
-  assert.equal(current.step, 4, 'step count spans turns even with pressure steps disabled')
+  assert.equal(current.step, 4, 'step count spans turns as a read-only diagnostic')
   assert.equal(current.fillStep, 4)
   assert.equal(current.fillThreshold, 4)
-  assert.equal(current.effectiveRatio, initial.effectiveRatio)
+  assert.equal(current.ratio, initial.ratio)
   updateSettings(defaults)
 }
 
@@ -544,122 +554,40 @@ folded = projection.apply(folded, { type: 'tool/result', data: { message: { tool
   assert.equal(projection.apply(fork, { type: 'tool/result', data: { callId: 'open' } }), fork)
 }
 
-// DSH compares context text across steps and may read it twice before committing.
-const readPressure = () => pressureContext.text({ session })
-const pressure = readPressure()
-assert.equal(pressure, '', 'metrics below the single handoff threshold must not prompt')
-assert.equal(readPressure(), pressure)
-{
-  const saved = { ...state }
-  state.turn = 1
-  for (const step of [1, 249, 250, 499, 500, 501, 899, 900, 901]) {
-    Object.assign(state, { step, lastInputTokens: 10000 + step, totalTokens: step * 20000 })
-    const view = projection.wire.view(state)
-    assert.equal(view.step, step)
-    assert.equal(view.lastInputTokens, 10000 + step)
-    if (step < 900) assert.equal(readPressure(), '', `below threshold at step ${step}`)
-    else assert.match(readPressure(), /level: required/, `at threshold at step ${step}`)
-  }
-  const urgent = readPressure()
-  assert.equal(readPressure(), urgent, 'repeated reads at the same step are stable')
-  state.step++
-  assert.match(readPressure(), /reason: step 902 reached 900/, 'the reason tracks the current step')
-  Object.assign(state, saved)
-  assert.equal(readPressure(), pressure)
-  for (const header of [{ origin: 'subagent' }, { parentSession: 'parent' }]) {
-    assert.equal(pressureContext.text({ session: { header } }), '')
-  }
-  state.handoffPending = ['pending-call']
-  assert.equal(readPressure(), '')
-  state.handoffPending = []
-  state.handoffSucceeded = true
-  assert.equal(readPressure(), '')
-  Object.assign(state, saved)
-  state.step = 900
-  updateSettings({ disabledSessionIds: [session.id] })
-  assert.equal(readPressure(), '', 'a disabled Session must not receive automatic pressure prompts')
-  const guard = toolGuards.at(-1)
-  assert.equal(guard({ agent: { session }, name: 'bash' }), undefined, 'turning off handoff must not block ordinary tools')
-  assert.match(guard({ agent: { session }, name: 'session_handoff' }), /disabled/)
-  const manual = await command.handler({ agent: { session }, rawInput: '' })
-  assert.equal(manual.kind, 'error')
-  assert.match(manual.text, /disabled/)
-  updateSettings({ disabledSessionIds: [] })
-  assert.match(readPressure(), /level: required/, 're-enabling restores the current threshold')
-  state.step = saved.step
+
+// Local diagnostics stay available, but even extreme counts have no automatic meaning.
+const savedCounters = { ...state }
+Object.assign(state, { turn: 1000, step: 10000, contextWindow: 1000000, lastInputTokens: 900000, outputTokens: 100000 })
+const diagnostic = projection.wire.view(state)
+assert.equal(diagnostic.turn, 1000)
+assert.equal(diagnostic.step, 10000)
+assert.equal(diagnostic.ratio, 0.9)
+assert.equal(diagnostic.tokenCount, 900000)
+assert.equal(diagnostic.outputTokens, 100000)
+for (const key of ['level', 'reason', 'metrics', 'effectiveRatio', 'turnsThreshold', 'stepsThreshold', 'contextThreshold', 'contextTokensThreshold', 'outputTokensThreshold']) {
+  assert.equal(Object.hasOwn(diagnostic, key), false, key + ' must not become an automatic decision')
 }
-
-
-// Adaptive thresholds: absolute token count and a cold-cache boost, not only a
-// window-relative percentage. A small ratio in a huge window still warns once
-// the prompt itself passes the soft token threshold.
-const tokenView = projection.wire.view({
-  ...folded,
-  turn: 1,
-  step: 3,
-  contextWindow: 1000000,
-  lastInputTokens: 120000,
-  lastCacheHit: 1,
-})
-assert.equal(tokenView.level, 'normal')
-assert.equal(tokenView.tokenCount, 120000)
-const coldView = projection.wire.view({
-  ...folded,
-  turn: 1,
-  step: 3,
-  contextWindow: 128000,
-  lastInputTokens: 60000,
-  lastCacheHit: 0.1,
-})
-assert.ok(coldView.effectiveRatio > coldView.ratio, 'cold cache must boost the effective ratio')
-assert.equal(coldView.level, 'normal')
-const savedCache = { lastCacheHit: state.lastCacheHit, lastInputTokens: state.lastInputTokens }
-state.lastCacheHit = 0.1
-state.lastInputTokens = 60000
-assert.equal(readPressure(), pressure, 'cache and token changes within a level must not refresh context')
-
-// Each enabled metric independently crosses its one handoff threshold.
-for (const [id, high, omitted] of [
-  ['turns', { turn: 30 }, /\bturn(?:>=| )\d/],
-  ['steps', { step: 900 }, /\bstep(?:>=| )\d/],
-  ['outputTokens', { outputTokens: 60000 }, /output/i],
-  ['context', { lastInputTokens: 120000 }, /\bcontext(?:>=| )\d|\b(?:cache|tokens)\b/],
-]) {
-  const key = `${id}Enabled`
-  assert.equal(defaults[key], true, key)
-  const sample = { ...state, ...high }
-  const before = projection.wire.view(sample)
-  assert.equal(before.level, 'required', id)
-  updateSettings({ [key]: false })
-  const view = projection.wire.view(sample)
-  assert.equal(view.level, 'normal', id)
-  assert.deepEqual(view.metrics, before.metrics.map(metric =>
-    metric.id === id || (id === 'context' && metric.id === 'contextTokens')
-      ? { ...metric, enabled: false, ...(id === 'context' && metric.id === 'context' ? { value: view.ratio } : {}) } : metric))
-  if (id === 'context') {
-    assert.equal(view.effectiveRatio, view.ratio)
-    assert.equal(view.tokenCount, sample.lastInputTokens)
-  }
-  assert.equal(readPressure(), pressure)
-  updateSettings({ [key]: true })
-  assert.equal(projection.wire.view(sample).level, 'required', id)
-}
-if (savedCache.lastCacheHit === undefined) delete state.lastCacheHit
-else state.lastCacheHit = savedCache.lastCacheHit
-state.lastInputTokens = savedCache.lastInputTokens
-
+const beforeHighCounters = createdCount
+const ordinaryGuard = toolGuards.at(-1)
+assert.equal(ordinaryGuard({ agent: { session }, name: 'bash' }), undefined)
+assert.equal(ordinaryGuard({ agent: { session }, name: 'run_code', arguments: { code: 'await tools.session_handoff({})' } }), undefined)
+for (const handler of eventHandlers.get('agent/turn-stopping') ?? []) handler({ agent: { session }, signal: new AbortController().signal })
+for (const handler of eventHandlers.get('agent/error') ?? []) handler({ agent: { session }, signal: new AbortController().signal })
+assert.equal(createdCount, beforeHighCounters, 'local counts alone must not create a new Session')
+Object.assign(state, savedCounters)
 // Model catalog and the /handoff command are exposed through ctx services.
 await new Promise((resolve) => setTimeout(resolve, 0))
 const catalogView = projection.wire.view(folded)
 assert.ok(Array.isArray(catalogView.models))
 assert.ok(catalogView.models.some((row) => row.id === 'deepseek/deepseek-chat'))
+assert.equal(Object.hasOwn(catalogView, 'level'), false)
 
-// Exercise the full handoff.
+// Extreme local diagnostics do not prevent an explicit manual handoff.
 const result = await tool.execute(
   {
     goal: 'Ship the session handoff plugin.',
     summary: 'Host half is implemented; install and integration verification remain.\n## 待办\nExample heading in user text.',
-    completed: ['Registered projection, policy section, context block, and tool.'],
+    completed: ['Registered the diagnostic projection and handoff tool; local counters are not automatic triggers.'],
     remaining: ['Install the bundle.', 'Run an end-to-end handoff in the desktop app.'],
     decisions: ['Host-only; no Client half in v1.'],
     files: ['index.js` with a backtick inside', 'cordis.patch.yml'],
@@ -669,11 +597,9 @@ const result = await tool.execute(
   {
     agent: { session },
     signal: new AbortController().signal,
-    concludeTurn() {
-      concluded = true
-    },
+    concludeTurn() { concluded = true },
   },
-)
+);
 
 assert.equal(result.status, 'created')
 assert.equal(result.sourceChanged, false)
@@ -699,7 +625,7 @@ assert.doesNotMatch(continuationText, /请先阅读交接文档|先简短确认|
 assert.match(continuationText, /可能裁剪/)
 assert.match(continuationText, /Install the bundle\.[\s\S]*Run an end-to-end handoff/)
 for (const detail of [
-  'Ship the session handoff plugin.', 'Host half is implemented', 'Registered projection',
+  'Ship the session handoff plugin.', 'Host half is implemented', 'diagnostic projection',
   'Host-only; no Client half in v1.', 'cordis.patch.yml', 'node --check index.js',
   'then start a session and call session_handoff.', result.handoffPath, result.transcriptPath,
 ]) assert.ok(continuationText.includes(detail), `missing from queued handoff: ${detail}`)
@@ -973,7 +899,6 @@ workspaces.pop()
 // registry-level stateOf(session, key) call.
 {
   let legacyPressure
-  let registryReads = 0
   const legacy = {
     effect(setup) {
       const disposer = setup()
@@ -981,39 +906,12 @@ workspaces.pop()
       return disposer
     },
     logger: { warn() {} },
-    get() {
-      throw new Error('unknown service')
-    },
-    sessionProjections: {
-      register() {
-        return () => {}
-      },
-      stateOf(sessionArg, key) {
-        registryReads += 1
-        assert.equal(sessionArg, session)
-        assert.equal(key, 'sessionHandoffPressure')
-        return state
-      },
-    },
-    systemPrompt: {
-      context(context) {
-        legacyPressure = context
-        return () => {}
-      },
-    },
-    tools: {
-      register() {
-        return () => {}
-      },
-    },
+    get() { throw new Error('unknown service') },
+    sessionProjections: { register() { return () => {} } },
+    tools: { register() { return () => {} } },
   }
-  await apply(legacy, { turnsUrgent: 22 })
-  assert.ok(legacyPressure, 'legacy pressure context registered')
-  const legacyText = legacyPressure.text({ agent: { session } })
-  assert.match(legacyText, /level: required/)
-  assert.ok(registryReads > 0, 'legacy registry stateOf was read')
-  await apply(legacy, { turnsUrgent: 22, turnsThreshold: 30 })
-  assert.equal(legacyPressure.text({ agent: { session } }), '', 'the current threshold takes precedence over migrated urgent config')
+  await apply(legacy, { turnsUrgent: 22, turnsThreshold: 1, stepsThreshold: 1 })
+  assert.equal(legacyPressure, undefined, 'old Hosts need no pressure system-prompt registration')
 }
 
 // A repeated handoff from the same task gets the next number, never a duplicate.
@@ -1124,27 +1022,25 @@ delete ctx.sessionController.selectModel
 
 // Existing callbacks must see edits without a new apply() or a Session event.
 {
-  assert.equal(projection.wire.view(state).level, 'normal')
-  updateSettings({ turnsThreshold: 25, stepsThreshold: 700, handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
+  updateSettings({ handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
   const view = projection.wire.view(state)
-  assert.equal(view.level, 'normal')
+  assert.equal(Object.hasOwn(view, 'level'), false)
   assert.equal(view.handoffPrompt, 'Continue at {step}')
   assert.equal(view.autoOpenNewSession, false)
-  assert.equal(readPressure(), '')
 
-  updateSettings({ turnsThreshold: 20, autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off' })
-  assert.equal(projection.wire.view(state).level, 'required')
-  updateSettings({ autoHandoff: true })
+  updateSettings({ autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off' })
+  assert.equal(Object.hasOwn(projection.wire.view(state), 'level'), false)
   const guard = toolGuards.at(-1)
-  assert.match(guard({ agent: { session }, name: 'bash' }), /Only session_handoff is allowed/, 'ordinary tools are blocked at threshold')
-  assert.equal(guard({ agent: { session }, name: 'session_handoff' }), undefined, 'the handoff tool remains allowed')
-  updateSettings({ autoHandoff: false })
-  assert.equal(readPressure(), '')
+  assert.equal(guard({ agent: { session }, name: 'bash' }), undefined, 'local counts never gate ordinary tools')
+  assert.equal(guard({ agent: { session }, name: 'session_handoff' }), undefined, 'the manual handoff tool remains available')
   assert.match(command.input.hint, /instruction/)
+  const savedManualCounters = { turn: state.turn, step: state.step, contextWindow: state.contextWindow, lastInputTokens: state.lastInputTokens, outputTokens: state.outputTokens }
+  Object.assign(state, { turn: 1000, step: 10000, contextWindow: 1000000, lastInputTokens: 900000, outputTokens: 100000 })
   const manual = await tool.execute(
     { goal: 'Ship it', summary: 'manual handoff', remaining: ['test'], decisions: ['  '], nextPrompt: 'continue', forceNew: true },
     { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
   )
+  Object.assign(state, savedManualCounters)
   assert.equal(dirname(manual.handoffPath), join(temp, 'custom'))
   assert.equal(manual.transcriptPath, null)
   assert.equal(manual.subagents.available, false)
@@ -1187,17 +1083,15 @@ delete ctx.sessionController.selectModel
   assert.doesNotMatch(promptedRequest.content[0].text, /timeline_pull|timeline_read/)
   assert.doesNotMatch(promptedRequest.content[0].text, /全部完成|转录已关闭/)
   updateSettings(defaults)
-  assert.equal(readPressure(), pressure)
   assert.match(command.input.hint, /续接指令/)
 }
 
-// Disabling all thresholds retains statistics and allows manual /handoff.
-updateSettings({ turnsEnabled: false, stepsEnabled: false, contextEnabled: false, outputTokensEnabled: false })
+// Manual /handoff remains available without any local trigger settings.
 const allOff = projection.wire.view(state)
-assert.equal(allOff.level, 'normal')
-assert.deepEqual(allOff.metrics.map(m => m.value), [state.turn, state.step, state.lastInputTokens / state.contextWindow, state.lastInputTokens, state.outputTokens])
-assert.ok(allOff.metrics.every(m => m.enabled === false))
-assert.equal(readPressure(), '')
+assert.equal(allOff.turn, state.turn)
+assert.equal(allOff.step, state.step)
+assert.equal(allOff.outputTokens, state.outputTokens)
+assert.equal(Object.hasOwn(allOff, 'metrics'), false)
 const archives = []
 ctx.workspaceRegistry.archiveSession = async (...args) => { archives.push(args) }
 const session2 = {
@@ -1212,7 +1106,7 @@ const commandResult = await command.handler({
 })
 assert.equal(commandResult.kind, 'success', commandResult.text)
 updateSettings(defaults)
-assert.ok(projection.wire.view(state).metrics.every(m => m.enabled === true))
+assert.equal(Object.hasOwn(projection.wire.view(state), 'level'), false)
 assert.match(commandResult.text, /Handoff complete/)
 assert.match(promptedRequest.content[0].text, /Continue the plugin work/)
 assert.match(promptedRequest.content[0].text, /信息不足/)

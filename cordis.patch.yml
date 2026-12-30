@@ -2,20 +2,6 @@
     - id: session-handoff
       name: 'dsh-handoff-session'
       config:
-        # Disabled metrics keep their counters but do not affect handoff.
-        # Reaching any enabled threshold allows at most one wrap-up request;
-        # the Host falls back to handoff if the model does not hand off.
-        turnsEnabled: true
-        stepsEnabled: true
-        contextEnabled: true
-        outputTokensEnabled: true
-        turnsThreshold: 30
-        stepsThreshold: 900
-        contextThreshold: 0.85
-        contextTokensThreshold: 160000
-        outputTokensThreshold: 60000
-        # Raise the effective context ratio when the prompt cache is cold.
-        coldCacheBoost: 0.5
         # Main and local child sessions count independently. Each extra step calls the model.
         sessionFillEnabled: false
         sessionFillThreshold: 20
@@ -26,10 +12,11 @@
         # Language for the generated document and the new-session prompt.
         language: zh
         # Wording of the "hand off now" request put into the composer. Empty =
-        # built-in wording. Placeholders: {level} {pct} {turn} {step}.
+        # built-in wording. Placeholders: {pct} {turn} {step}.
         # The Client panel can also override this per device from its editor.
         handoffPrompt: ''
-        # Automatic handoff policy. false = never hand off by itself; only
+        # Only a verified server session turn limit triggers automatic handoff on DSH 0.4.
+        # false = never hand off by itself; only
         # manual /handoff or the panel's "现在交接" button triggers a handoff.
         # A running handoff returns pending and creates/queues only after the
         # old Agent is idle. Success parks the old Session as a gate, not a
@@ -39,6 +26,7 @@
         # Let the Client half switch to the fresh Session automatically
         # (both session_handoff and /handoff update the success projection).
         autoOpenNewSession: true
+        # On DSH 0.4 wait for a committed reply in the continuation turn.
         # Archive the source Session once idle only if no explicit input is
         # waiting. Explicit input stays in the old Inbox and is not forwarded.
         autoArchiveOldSession: true
@@ -50,9 +38,9 @@
         transcriptReasoning: false
         # Include tool results. The transcript always records tool call arguments.
         transcriptToolOutput: true
-        # Threshold handoffs wait for the tree and include returned results.
+        # Automatic server-limit handoffs wait for the tree and include returned results.
         # off = no detail snapshots, keep = document only, interrupt = also request
-        # interruption after saving the index for manual, below-threshold handoffs.
+        # interruption after saving the index for manual handoffs.
         subagents: interrupt
         # Add resume instructions for unfinished direct children with details.
         subagentTakeover: true

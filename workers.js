@@ -39,7 +39,7 @@ export function captureWorkerMessages(join, messages) {
   }
 }
 
-export async function joinTree({ service, agents, agent, live, join, pending, signal }) {
+export async function joinTree({ service, agents, agent, live, join, pending, signal, onSnapshot }) {
   const { session } = agent
   const list = async () => {
     if (!service?.listDescendants) return []
@@ -49,25 +49,27 @@ export async function joinTree({ service, agents, agent, live, join, pending, si
     return running
   }
   let running = await list()
+  // Register the in-flight set before the potentially long host barrier.
+  await onSnapshot?.(running)
   for (;;) {
     signal.throwIfAborted()
     const seq = session.seq
     let joined = false
     if (service?.waitForTreeWork) {
-      joined = await service.waitForTreeWork(agent)
+      joined = await untilStopped(service.waitForTreeWork(agent), signal)
     } else if (running.length) {
       // Older Hosts do not expose the tree barrier. Never interrupt or guess.
-      await Promise.all(running.map(({ id }) => {
+      await untilStopped(Promise.all(running.map(({ id }) => {
         const child = agents?.get?.(id)
         if (!child?.whenIdle || child.status === 'idle') throw new Error(`Cannot confirm subagent settlement: ${id}`)
         return child.whenIdle()
-      }))
+      })), signal)
       running = await list()
       joined = true
     }
     // The old activation releases its slot before its replacement is admitted.
     const starts = pending()
-    if (starts.length) await Promise.all(starts)
+    if (starts.length) await untilStopped(Promise.all(starts), signal)
     signal.throwIfAborted()
     // Legacy tools run inline: the driver cannot go idle before the tool returns.
     if (!joined && !starts.length && seq === session.seq && (!live || agent.status !== 'running')) return
@@ -75,28 +77,84 @@ export async function joinTree({ service, agents, agent, live, join, pending, si
   }
 }
 
+// Unloading the plugin must release the waiter without cancelling any worker.
+async function untilStopped(work, signal) {
+  signal.throwIfAborted()
+  let stop
+  const aborted = new Promise((_, reject) => {
+    stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, { once: true })
+  })
+  try { return await Promise.race([work, aborted]) }
+  finally { signal.removeEventListener('abort', stop) }
+}
+
+// An empty live catalog after restart is not proof of completion. Require a
+// settlement from the parent log or a terminal turn in the same child's log.
+export async function verifyWorkers({ service, query, session, join, workers, signal }) {
+  if (!workers.length) return
+  const rows = service?.listDescendants ? await listWorkers(service, session.id) : new Map()
+  const messages = new Map()
+  for (const event of await session.readEvents(join.from)) {
+    const inserted = event.type === 'agent/inbox/spliced' ? event.data.inserted
+      : event.type === 'user/message' ? [event.data] : []
+    for (const { source } of inserted ?? []) {
+      if (event.surfaceOp?.op !== 'replace' && source?.kind === 'subagent-settled' && source.stopReason) {
+        messages.set(source.senderSessionId, event.seq)
+      }
+    }
+  }
+  for (const { id, since, sinceTime } of workers) {
+    signal.throwIfAborted()
+    const row = rows.get(id)
+    if (row?.activity === 'running') throw new Error('Worker still running: ' + id)
+    if (messages.get(id) >= since || join.ended.get(id)?.stopReason) continue
+    if (row?.activity === 'inactive' && query?.readSession) {
+      const log = await query.readSession(id)
+      const events = log?.events?.slice(log.inheritedEventCount ?? 0)
+      const end = events?.findLast(e => e.type === 'turn/end' || e.type === 'turn/start')
+      if (log?.session?.id === id && end?.type === 'turn/end' && end.time >= sinceTime &&
+          end.data.reason?.kind === 'completed') {
+        const reply = events.findLast(e => e.type === 'assistant/message' && e.data.turn === end.data.turn)
+        join.ended.set(id, { stopReason: 'completed', lastAssistantMessage: reply?.data.message?.content })
+        continue
+      }
+    }
+    throw new Error('Cannot confirm worker settlement. Verify before retrying: ' + id)
+  }
+}
+
 export function workerResults(join, events, successors) {
   if (!join) return
+  // During recovery a new live notification can arrive before replay. Preserve
+  // log order so an older aborted activation cannot supersede the final one.
+  const pending = join.messages
+  join.messages = new Map()
   for (const event of events ?? []) {
-    if ((event.seq ?? -1) < join.from) continue
+    if ((event.seq ?? -1) < join.from || event.surfaceOp?.op === 'replace') continue
     if (event.type === 'agent/inbox/spliced') captureWorkerMessages(join, event.data?.inserted ?? [])
     if (event.type === 'user/message') captureWorkerMessages(join, [event.data])
   }
+  for (const [key, message] of pending) if (!join.messages.has(key)) join.messages.set(key, message)
   for (const { source, content } of join.messages.values()) {
     const id = source.senderSessionId
     if (source.kind === 'subagent-settled' && (successors.has(id) || join.results.get(id)?.failedStart)) continue
     const row = join.results.get(id) ?? { texts: [] }
     const text = content?.filter(b => b?.type === 'text').map(b => b.text).join('\n').trim()
     if (text && !row.texts.includes(text)) row.texts.push(text)
-    if (source.stopReason) row.reason = source.stopReason
+    if (source.stopReason) {
+      row.reason = source.stopReason
+      row.closing = text
+    }
     join.results.set(id, row)
   }
   // Nested and external activations may have no durable log or direct notice.
   for (const [id, end] of join.ended) {
-    if (successors.has(id) || join.results.get(id)?.reason) continue
+    if (successors.has(id) || join.results.get(id)?.failedStart) continue
     const row = join.results.get(id) ?? { texts: [] }
     const text = end.lastAssistantMessage?.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
     if (text && !row.texts.includes(text)) row.texts.push(text)
+    if (text) row.closing = text
     row.reason = end.stopReason
     join.results.set(id, row)
   }
@@ -105,9 +163,10 @@ export function workerResults(join, events, successors) {
 export function workerResultText(results, config, full = false) {
   if (!results?.size) return ''
   const lines = []
-  for (const [id, { reason, texts }] of results) {
-    const text = texts.join('\n')
-    const body = full || text.length <= config.subagentChars ? text : `${text.slice(0, config.subagentChars)}…`
+  for (const [id, { reason, texts, closing }] of results) {
+    const text = full ? texts.join('\n') : (closing || texts.at(-1) || '')
+    const limit = Math.min(config.subagentChars, Math.max(96, Math.floor(4000 / results.size) - 66))
+    const body = full || text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
     lines.push(`- ${id} (${reason ?? 'message'}):\n${body.replace(/^/gm, '  > ')}`)
   }
   return lines.join('\n')

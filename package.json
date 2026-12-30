@@ -1,7 +1,7 @@
 {
   "name": "dsh-handoff-session",
   "version": "0.12.0",
-  "description": "Automatic session handoff for DeepSeek Harness before long sessions degrade: migrates subagents and unfinished tasks to a fresh Session, lets you pick or inherit the next model and agent preset, adds a /handoff command, token-aware pressure thresholds, a live usage ring, and a searchable transcript.",
+  "description": "Automatic session handoff for DeepSeek Harness when the server confirms a session turn limit: migrates unfinished work to a fresh Session, lets you pick or inherit the next model and agent preset, adds a /handoff command, shows read-only usage diagnostics, and exports searchable transcripts.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -10,7 +10,7 @@
     "deepseek-harness",
     "handoff",
     "session",
-    "context-pressure",
+    "session-continuity",
     "continuity"
   ],
   "exports": {
@@ -21,6 +21,8 @@
   },
   "files": [
     "index.js",
+    "checkpoint.js",
+    "delivery.js",
     "session-fill.js",
     "content-redaction.js",
     "redaction-rules.js",

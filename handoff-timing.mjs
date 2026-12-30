@@ -1,6 +1,8 @@
 import { posix, win32 } from 'node:path'
+import { validReply } from './checkpoint.js'
 
-const metrics = ['queueWaitMs', 'recoveryReads', 'recoveryReadMs', 'firstActionMs']
+const metrics = ['queueWaitMs', 'recoveryReads', 'recoveryReadMs', 'firstActionMs', 'workerWaitMs',
+  'snapshotToQueueMs', 'firstReplyMs', 'firstToolMs', 'evidenceReads', 'evidenceErrors']
 const valid = value => Number.isSafeInteger(value) && value >= 0
 
 function pathKey(path) {
@@ -9,12 +11,13 @@ function pathKey(path) {
   return posix.normalize(path.replaceAll('\\', '/'))
 }
 
-// Only direct requests for a known artifact count, never a basename or text match.
+// Use declared tool identities and paths, never match source code or output text.
 function isRecovery(call, result, paths) {
+  if (call?.name === 'session_handoff_read') return true
   if (call?.name !== 'read' && call?.name !== 'grep') return false
   if (!paths.length) return null
   let args
-  try { args = JSON.parse(call.arguments) } catch { return null }
+  try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments } catch { return null }
   if (call.name === 'grep' && args && args.path === undefined) return false
   const path = pathKey(call.name === 'read' ? result?.data.meta?.path ?? args?.file_path : args?.path)
   return path === null ? null : paths.includes(path)
@@ -25,10 +28,16 @@ function isRecovery(call, result, paths) {
  * type, time (epoch ms) and structural data from turn/start through turn/end.
  * Redact paths consistently, preserving read.file_path / grep.path in JSON arguments.
  * firstActionId is the human-reviewed numeric seq of a substantive assistant reply
- * or successful tool/call, never an inferred acknowledgment or routine inspection.
+ * or successful tool/call or PTC dispatch, never an inferred acknowledgment.
  */
-export function analyzeHandoff({ startedAt, queuedAt, events, handoffPath, transcriptPath, firstActionId }) {
+export function analyzeHandoff({ startedAt, triggeredAt, workersSettledAt, snapshotStartedAt, queuedAt,
+  events, handoffPath, transcriptPath, firstActionId }) {
   const out = Object.fromEntries(metrics.map(key => [key, null]))
+  const origin = triggeredAt ?? startedAt
+  const duration = (a, b) => valid(a) && valid(b) && b >= a ? b - a : null
+  out.workerWaitMs = duration(triggeredAt, workersSettledAt)
+  out.snapshotToQueueMs = duration(snapshotStartedAt ?? startedAt, queuedAt)
+  out.firstTaskActionAt = out.firstReplyAt = out.firstSuccessfulToolAt = null
   if (!Array.isArray(events)) return out
   const start = events.findIndex(e => e?.type === 'turn/start')
   const open = events[start]
@@ -36,6 +45,9 @@ export function analyzeHandoff({ startedAt, queuedAt, events, handoffPath, trans
 
   const turn = []
   const results = new Map()
+  const dispatches = new Map()
+  const nested = new Map()
+  const key = data => JSON.stringify([data.rootCallId, data.subCallId])
   for (let i = start + 1; i < events.length; i++) {
     const e = events[i]
     if (e?.seq !== events[i - 1].seq + 1 || !valid(e.time) || e.time < events[i - 1].time ||
@@ -46,6 +58,12 @@ export function analyzeHandoff({ startedAt, queuedAt, events, handoffPath, trans
       const id = e.data?.message?.toolCallId
       if (id) results.set(id, results.has(id) ? null : e)
     }
+    if (e.type === 'tool/ptc-dispatch') {
+      const id = key(e.data)
+      dispatches.set(id, dispatches.has(id) ? null : e)
+      const ok = e.data.isError === false && !e.data.error && e.data.name !== 'session_fill_step'
+      nested.set(e.data.rootCallId, ok || !!nested.get(e.data.rootCallId))
+    }
   }
 
   // turn/start precedes the claim. queuedAt is sampled before prompt(), not at its receipt.
@@ -55,29 +73,62 @@ export function analyzeHandoff({ startedAt, queuedAt, events, handoffPath, trans
 
   const paths = [handoffPath, transcriptPath].map(pathKey).filter(Boolean)
   const reads = []
+  const seen = new Set()
+  let evidenceReads = 0, evidenceErrors = 0, missingResult = false
   let unknown = false
   let action
   for (const e of turn) {
     const marked = e.seq === firstActionId
-    if (e.type === 'tool/call') {
-      const result = results.get(e.data?.callId)
-      const paired = result && result.seq > e.seq && result.data.step === e.data.step
+    if (e.type === 'assistant/message' && validReply(e.data) && out.firstReplyAt == null) {
+      out.firstReplyAt = e.time
+      out.firstReplyMs = duration(origin, e.time)
+    }
+    if (e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start') {
+      const ptc = e.type === 'tool/ptc-dispatch-start'
+      const id = ptc ? key(e.data) : e.data.callId
+      if (ptc) {
+        if (!e.data.subCallId || !e.data.rootCallId || seen.has(id)) unknown = true
+        seen.add(id)
+      }
+      const result = ptc ? dispatches.get(id) : results.get(id)
+      const paired = result && result.seq > e.seq && (ptc ? result.data.name === e.data.name : result.data.step === e.data.step)
+      const ok = paired && !result.data.error && (ptc ? result.data.isError === false
+        : result.data.message.isError === false && nested.get(id) !== false)
+      if (!ptc && ok && e.data.name !== 'session_fill_step' && (out.firstSuccessfulToolAt == null || result.time < out.firstSuccessfulToolAt)) {
+        out.firstSuccessfulToolAt = result.time
+        out.firstToolMs = duration(origin, result.time)
+      }
+      if (action) continue
       const recovery = isRecovery(e.data, paired ? result : null, paths)
       if (recovery === null || !e.data?.name) unknown = true
-      else if (recovery) reads.push([e.time, paired ? result.time : null])
-      else if (marked && paired && !result.data.message.isError && !result.data.error) action = e
-    } else if (marked && e.type === 'assistant/message' && e.data && !e.data.interrupted) {
+      else if (recovery) {
+        reads.push([e.time, paired ? result.time : null])
+        if (e.data.name === 'session_handoff_read') {
+          evidenceReads++
+          if (!paired) missingResult = true
+          else if (!ok) evidenceErrors++
+        }
+      } else if (ok && marked && e.data.name !== 'session_fill_step') action = e
+    } else if (e.type === 'tool/ptc-dispatch' && !action) {
+      if (!seen.has(key(e.data))) unknown = true
+      else if (marked && e.data.isError === false && !e.data.error && e.data.name !== 'session_fill_step' &&
+          isRecovery(e.data, e, paths) === false) action = e
+    } else if (marked && e.type === 'assistant/message' && e.data && !e.data.interrupted &&
+        (!e.data.message || validReply(e.data))) {
       action = e
     }
-    if (action) break
   }
-  if (action && valid(startedAt) && startedAt <= open.time &&
-      (!valid(queuedAt) || (startedAt <= queuedAt && queuedAt <= open.time))) {
-    out.firstActionMs = action.time - startedAt
+  if (action && valid(origin) && origin <= open.time &&
+      (!valid(queuedAt) || (origin <= queuedAt && queuedAt <= open.time))) {
+    out.firstTaskActionAt = action.time
+    out.firstActionMs = action.time - origin
   }
 
   // Without a boundary, an empty prefix is not evidence of zero recovery.
-  if (unknown || (!action && turn.at(-1)?.type !== 'turn/end')) return out
+  if (!action && turn.at(-1)?.type !== 'turn/end') return out
+  out.evidenceReads = evidenceReads
+  if (!missingResult) out.evidenceErrors = evidenceErrors
+  if (unknown) return out
   out.recoveryReads = reads.length
   let elapsed = 0
   let until = 0

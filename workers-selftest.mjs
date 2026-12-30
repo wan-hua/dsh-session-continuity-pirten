@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, workerResults, workerResultText } from './workers.js'
+import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, verifyWorkers, workerResults, workerResultText } from './workers.js'
 
 const config = { language: 'zh', subagents: 'interrupt', subagentMaxItems: 2, subagentChars: 900 }
 const session = { id: 'root' }
@@ -151,6 +151,32 @@ assert.match(final, /full evidence/)
 assert.match(final, /nested \(error\):\s+> partial changes/)
 assert.doesNotMatch(final, /private reasoning|stale|obsolete/)
 assert.doesNotMatch(workerResultText(join.results, config), /full evidence/)
+const restarted = { ...join, messages: new Map(), ended: new Map(), results: new Map() }
+captureWorkerMessages(restarted, [message('a', 'parser', 'interrupted work', 'aborted'),
+  message('b', 'parser', 'progress'.repeat(200)), message('c', 'parser', 'final verified output', 'completed')])
+workerResults(restarted, [], new Map())
+assert.match(workerResultText(restarted.results, config), /completed.*\n.*final verified output/)
+assert.doesNotMatch(workerResultText(restarted.results, config), /interrupted work|progress/)
+assert.match(workerResultText(restarted.results, config, true), /interrupted work/)
+const verification = {
+  workers: [{ id: 'parser', since: 12, sinceTime: 1234 }],
+  signal: new AbortController().signal,
+  join: { from: 10, ended: new Map() },
+  session: { id: 'root', readEvents: () => [
+    { seq: 11, type: 'agent/inbox/spliced', data: { inserted: [message('a', 'parser', 'old report', 'aborted')] } },
+  ] },
+  service: { listDescendants: () => [child('parser', 'inactive')] },
+  query: { readSession: () => ({ session: { id: 'parser' }, events: [
+    { type: 'turn/end', time: 1233, data: { turn: 1, reason: { kind: 'completed' } } },
+  ] }) },
+}
+await assert.rejects(verifyWorkers(verification), /Cannot confirm worker/)
+verification.query.readSession = () => ({ session: { id: 'parser' }, events: [
+  { type: 'assistant/message', time: 1250, data: { turn: 2, message: { content: [{ type: 'text', text: 'fresh proof' }] } } },
+  { type: 'turn/end', time: 1251, data: { turn: 2, reason: { kind: 'completed' } } },
+] })
+await verifyWorkers(verification)
+assert.equal(verification.join.ended.get('parser').lastAssistantMessage[0].text, 'fresh proof')
 const joined = await collectSubagents({ ...options, join, service: {
   listDescendants: () => [child('live', 'inactive'), child('nested', 'inactive', 'live')], interrupt: noInterrupt,
 } })

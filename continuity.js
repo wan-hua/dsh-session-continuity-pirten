@@ -93,6 +93,7 @@ export function buildContinuity({ session, events, incoming, args, projections }
     timeline: timeline?.trees?.length === 0 ? undefined : prior?.timeline,
   }
   if (!team?.failure && team?.tasks?.length) state.team = { source: session.id, tasks: portableTasks(team.tasks, true) }
+  if (prior?.evidenceRefs?.length) state.evidenceRefs = prior.evidenceRefs
   if (tree?.tasks?.length) state.timeline = { source: session.id, tasks: portableTasks(tree.tasks, false) }
   if (state.team?.tasks?.some(task => task.after?.includes('?')) || state.timeline?.tasks?.some(task => task.parent === '?')) warnings.push('projection')
   return { state, goal, upstream: prior && incoming.path, warnings: [...new Set(warnings)] }
@@ -135,7 +136,7 @@ function retainedView(view, createdAt) {
 }
 
 /** Seed only the native Timeline projection, before the first queued prompt. */
-export async function transferTimeline({ timeline, session, sessionController, targetId, events }) {
+export async function transferTimeline({ timeline, session, sessionController, targetId, events, resume = false }) {
   if (!timeline) return false
   const source = timeline.stateOf(session).view
   if (!source.trees.length && !source.reports.length && !source.error) return false
@@ -146,6 +147,8 @@ export async function transferTimeline({ timeline, session, sessionController, t
 
   async function copy(signal) {
     const initial = timeline.stateOf(target)
+    if (resume && !initial.hasTurn && !initial.preparedImport &&
+        isDeepStrictEqual(initial.view, retainedView(source, target.header?.createdAt))) return source.trees.length > 0
     if (initial.hasTurn || initial.view.trees.length || initial.view.reports.length || initial.preparedImport) {
       throw new Error('Timeline target is not empty')
     }

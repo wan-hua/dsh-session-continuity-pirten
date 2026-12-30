@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session Handoff",
-    "description": "Hand off sessions automatically at a single configured threshold or with /handoff. Keep task and subagent snapshots, select or inherit the model and preset, and search transcripts. Threshold states are normal and required; reached thresholds force one finite wrap-up, followed by Host fallback handoff if needed. Failures stay required and expose recovery. After success, the Host parks the old session from new work while running; it does not physically destroy the session. Optional pi-ai text redaction and session filling. Filling adds model requests."
+    "description": "When enabled, automatic handoff on DSH 0.4 transfers a checkpoint only when the server confirms a top-level session has exhausted its turns and requires a new session. Use /handoff to hand off manually or verify a registered target. Archive only after confirmed startup. Keep task and subagent snapshots, select or inherit the model and preset, and search transcripts. Optional pi-ai text redaction replaces matching sensitive values with session-local temporary tokens and restores known tokens locally in final output and tool arguments; the in-memory mapping is cleared when redaction is disabled or the session ends. Rules may miss or misidentify data; unknown adapters and direct DeepSeek requests are excluded. Session filling adds model requests."
   }
 }

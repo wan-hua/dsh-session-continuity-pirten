@@ -2,12 +2,10 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 
 /** Exercise the live-Agent handoff lifecycle against the selftest Host fixture. */
-export async function runHandoffLifecycleSelftest({ tool, sessionController, session, temp, eventHandlers, state, updateSettings, defaults }) {
+export async function runHandoffLifecycleSelftest({ tool, sessionController, session, temp, eventHandlers, state }) {
   let releaseIdle
   let created
   const createdPromise = new Promise(resolve => { created = resolve })
-  let rollbackCreated
-  const rollbackCreatedPromise = new Promise(resolve => { rollbackCreated = resolve })
   let createCount = 0
   const createdIds = []
   let prompted
@@ -21,7 +19,6 @@ export async function runHandoffLifecycleSelftest({ tool, sessionController, ses
     createCount += 1
     createdIds.push(result.sessionId)
     if (createCount === 1) created(result)
-    if (createCount === 2) rollbackCreated(result)
     return result
   }
   sessionController.prompt = async (...args) => {
@@ -60,41 +57,22 @@ export async function runHandoffLifecycleSelftest({ tool, sessionController, ses
   assert.ok(agent.inbox.nextStep.includes(explicit), 'explicit message remains queued')
   await assert.rejects(execute(), /already handed off/, 'a parked Session cannot hand off twice')
 
-  // index.js registers the handoff gate/fallback before session-fill installs
-  // its own listeners on the same events; take the handoff ones by order.
-  const preStep = eventHandlers.get('agent/pre-step')?.[0]
-  const stopping = eventHandlers.get('agent/turn-stopping')?.[0]
-  assert.equal(typeof preStep, 'function')
-  assert.equal(typeof stopping, 'function')
-  const beforeCancelled = createdCountValue()
-  const cancelledSession = { ...session, id: 'cancelled-wrap-up', header: { ...session.header, cwd: temp } }
-  const cancelled = new AbortController()
-  updateSettings({ turnsThreshold: 20, autoHandoff: true })
-  state.turn = 30
-  const cancelledAgent = { session: cancelledSession, status: 'idle', send() {} }
-  assert.deepEqual(await preStep({ agent: cancelledAgent, messages: [], signal: cancelled.signal }, async () => ({ kind: 'enter' })), { kind: 'enter' })
-  cancelled.abort()
-  state.turn = 1
-  stopping({ agent: cancelledAgent, signal: new AbortController().signal })
+  const beforeHighCounters = createdIds.length
+  const saved = { turn: state.turn, step: state.step, contextWindow: state.contextWindow, lastInputTokens: state.lastInputTokens, outputTokens: state.outputTokens }
+  Object.assign(state, { turn: 1000, step: 10000, contextWindow: 1000000, lastInputTokens: 900000, outputTokens: 100000 })
+  const preStepHandlers = eventHandlers.get('agent/pre-step') ?? []
+  assert.ok(preStepHandlers.length > 0, 'the real in-flight handoff gate remains installed')
+  const passiveAgent = { session: { ...session, id: 'high-local-diagnostics', header: { ...session.header, cwd: temp } }, status: 'idle' }
+  for (const handler of preStepHandlers) {
+    const decision = await handler({ agent: passiveAgent, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter' }))
+    assert.equal(decision.kind, 'enter', 'local counters do not reject an ordinary Agent step')
+  }
+  for (const handler of eventHandlers.get('agent/turn-stopping') ?? []) handler({ agent: passiveAgent, turn: 1000, signal: new AbortController().signal })
+  for (const handler of eventHandlers.get('agent/error') ?? []) handler({ agent: passiveAgent, error: new Error('ordinary model error'), signal: new AbortController().signal })
   await setImmediate()
-  assert.equal(createdCountValue(), beforeCancelled, 'cancelled wrap-up latch does not trigger a later handoff')
-
-  const rollbackSession = { ...session, id: 'context-rollback-wrap-up', header: { ...session.header, cwd: temp } }
-  const rollbackAgent = { session: rollbackSession, status: 'idle', send() {} }
-  state.turn = 30
-  assert.deepEqual(await preStep({ agent: rollbackAgent, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter' })), { kind: 'enter' })
-  state.turn = 1
-  stopping({ agent: rollbackAgent, signal: new AbortController().signal })
-  await createdForRollback()
-  updateSettings(defaults)
-  state.turn = 22
+  assert.equal(createdIds.length, beforeHighCounters, 'high local counts and ordinary stop/error events do not hand off')
+  Object.assign(state, saved)
 
   sessionController.create = create
   sessionController.prompt = prompt
-
-  function createdCountValue() { return createdIds.length }
-  async function createdForRollback() {
-    return Promise.race([rollbackCreatedPromise, new Promise((_, reject) =>
-      setTimeout(() => reject(new Error('context rollback did not start the fallback handoff')), 3000))])
-  }
 }

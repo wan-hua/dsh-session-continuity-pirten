@@ -6,6 +6,13 @@ const SOURCE = 'session-fill'
 const isFill = message => message.source?.kind === SOURCE
 const owns = (run, message) => isFill(message) && message.id === run.id
 
+// A PTC root can execute arbitrary programs. Admit only the one literal no-op.
+function fillProgram(args, step) {
+  if (typeof args?.code !== 'string' || args.sandbox_permissions != null) return false
+  const call = args.code.trim().match(/^await\s+tools\.session_fill_step\s*\(\s*\{\s*(?:step|"step"|'step')\s*:\s*([1-9]\d*)\s*\}\s*\)\s*;?$/)
+  return call?.[1] === String(step)
+}
+
 export function fillScope(header) {
   if (header?.origin === 'subagent') return 'subagent'
   return header && !header.origin && !header.parentSession && !header.isSeeded ? 'main' : null
@@ -89,14 +96,10 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
         if (run.phase === 'admitted' && !exec.signal.aborted) {
           run.phase = 'done'
           const child = children.get(session.id)
-          if (child?.answer) child.filled = true
+          if (child?.answer) child.fillEntry = run.entry
         }
         return `Session fill step ${step} complete.`
       },
-    }
-    run.visible = () => {
-      const visible = tools.get(TOOL, agent)
-      return visible === tool || visible?.origin === tool
     }
     run.off.push(() => {
       // Cancellation with keepInbox can return an unopened claim to nextTurn.
@@ -106,7 +109,18 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     run.off.push(tools.register(tool))
     // Restrict inherited tools and also guard any other agent-local registrations.
     run.off.push(tools.restrict({ allow: [] }))
-    run.off.push(tools.guard(exec => exec.name === TOOL ? undefined : 'Only session filling is allowed during this step.'))
+    // Native exposes the tool directly; PTC exposes only run_code and binds the tool in its SDK.
+    run.entry = tools.get(TOOL, agent) ? TOOL : 'run_code'
+    run.visible = () => {
+      const entry = tools.get(run.entry, agent)
+      if (run.entry === TOOL) return entry === tool || entry?.origin === tool
+      return entry?.name === 'run_code' && tools.getRegistration?.(TOOL, agent) === tool
+    }
+    run.off.push(tools.guard(exec => {
+      if (exec.name === TOOL) return
+      if (run.entry === 'run_code' && exec.name === run.entry && run.phase === 'admitted' && fillProgram(exec.arguments, run.step)) return
+      return 'Only session filling is allowed during this step.'
+    }))
     // The driver claims the whole batch before capturing the next step's tool list.
     run.off.push(agent.ctx.on('agent/inbox/claimed', ({ message }) => {
       if (owns(run, message)) run.phase = 'claimed'
@@ -139,9 +153,12 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
       run.ready = ended ? false : next.ready
       run.phase = 'queued'
       run.id = randomUUID()
+      const args = `{"step": ${next.step}}`
+      const action = run.entry === TOOL ? `call ${TOOL} once with ${args}`
+        : `call run_code once with description "Complete one session fill step" and exactly this code: \`await tools.${TOOL}(${args})\``
       const message = {
         id: run.id, role: 'user', source: { kind: SOURCE },
-        content: [{ type: 'text', text: `[Session fill ${next.step}/${next.target}] This step only: call ${TOOL} once with {"step": ${next.step}}. No text or other actions.` }],
+        content: [{ type: 'text', text: `[Session fill ${next.step}/${next.target}] This step only: ${action}. No text or other actions.` }],
       }
       lastQueued.set(session, { turn: run.turn, step: next.step })
       if (typeof agent.inject === 'function' && typeof agent.wake === 'function') {
@@ -160,7 +177,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     if (event.type === 'assistant/message') {
       const child = children.get(session.id)
       if (child && !runs.has(session)) {
-        child.filled = false
+        child.fillEntry = undefined
         child.answer = isNaturalStop(event.data)
           ? event.data.message.content.filter(b => b.type === 'text' && b.text)
           : undefined
@@ -180,7 +197,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     const source = message.source
     if (source?.kind !== 'subagent-settled' || source.stopReason !== 'completed') return
     const child = children.get(source.senderSessionId)
-    if (!child?.filled || child.parent !== agent.session.id || message.content[1]?.text !== 'It left no closing message.') return
+    if (!child?.fillEntry || child.parent !== agent.session.id || message.content[1]?.text !== 'It left no closing message.') return
     agent.inbox.replace?.(message.id, {
       ...message,
       content: [message.content[0], { type: 'text', text: 'Its closing message:' }, ...child.answer, ...message.content.slice(2)],
@@ -280,7 +297,7 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
   dispose.settle = end => {
     const child = children.get(end.id)
     children.delete(end.id)
-    return child?.filled && end.stopReason === 'completed' && end.lastAssistantMessage?.some(b => b.type === 'tool-call' && b.name === TOOL)
+    return child?.fillEntry && end.stopReason === 'completed' && end.lastAssistantMessage?.some(b => b.type === 'tool-call' && b.name === child.fillEntry)
       ? { ...end, lastAssistantMessage: child.answer } : end
   }
   return dispose

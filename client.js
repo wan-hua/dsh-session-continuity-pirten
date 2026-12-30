@@ -1,11 +1,8 @@
 /**
  * Session Handoff — Client half.
  *
- * A status ring in the composer toolbar. It reads the host-owned
- * `sessionHandoffPressure` projection (wired by index.js) and explains, in
- * plain language, whether this conversation is still healthy or should hand
- * off. The primary action puts a handoff request into the composer and sends
- * it, so the model can decide the exact checkpoint itself.
+ * The composer button shows handoff status and read-only counts from the
+ * Host projection. Only an explicit user action sends a request here.
  *
  * The panel and bundle settings share the Host's configuration form.
  */
@@ -37,9 +34,9 @@ window.__ModuleLoader__.load({
         title: '会话交接',
         behavior: '交接方式',
         autoHandoff: '自动交接',
-        autoHint: '关闭后仍可使用 /handoff 或面板中的「现在交接」。',
+        autoHint: '仅当服务端明确指出顶层会话的轮次已用尽，并要求新开会话时自动交接。关闭后仍可使用 /handoff 或「现在交接」。',
         autoOpenNewSession: '自动切换到新会话',
-        openHint: '续接指令入队后自动打开新会话，包括使用 /handoff 时。',
+        openHint: '确认新会话已开始续接后自动打开，包括使用 /handoff 时。',
         autoArchiveOldSession: '交接后自动归档旧会话',
         archiveHint: '新会话就绪后尝试归档。旧会话仍有待处理输入时不会归档。',
         language: '交接文档与续接指令语言',
@@ -47,20 +44,30 @@ window.__ModuleLoader__.load({
         dirHint: '相对于会话工作目录，也可填写绝对路径。',
         template: '「现在交接」提示词',
         templateHint: '面板中为本设备设置的提示词优先。最多 4000 个字符。',
-        thresholds: '压力阈值',
-        turnsEnabled: '轮数阈值',
-        stepsEnabled: '步数阈值',
-        contextEnabled: '上下文阈值',
-        outputTokensEnabled: '输出 Token 阈值',
-        thresholdHint: '达到任一启用阈值就停止普通工作，最多用一次模型请求收尾。模型未交接时插件会接手。上下文占比填写大于 0、不超过 1 的数。',
         manual: '仅手动交接',
-        manualDesc: '自动阈值交接已关闭。仍可在此交接或使用 /handoff。',
-        metric: '指标',
+        serverLimit: '等待服务端轮次上限',
+        serverLimitDesc: '服务端确认轮次耗尽并要求新开会话时，自动交接。也可随时手动交接。',
+        reserved: '已登记断点',
+        created: '已创建目标',
+        prepared: '已核实迁移',
+        queued: '已入队',
+        'waiting-workers': '等待子代理结算',
+        'model-started': '模型已启动，等待有效结果',
+        toolConfirmed: '已恢复工作，工具执行成功',
+        textConfirmed: '已收到新会话的文本答复',
+        waitHint: '原会话已停止模型请求。子代理结算后将自动续接。',
+        stalled: '超过 5 分钟未收到状态更新，可检查子代理。等待仍在继续。',
+        workerCount: '子代理已完成',
+        workerElapsed: '已等待',
+        workerLimit: '上游轮次上限',
+        workerRunning: '运行中',
+        workerDone: '已完成',
+        workerCheck: '需核实',
+        conflict: '目标身份冲突',
+        manualDesc: '当前会话不会自动交接。请点击「现在交接」或输入 /handoff。',
         ratioLabel: '上下文占比',
         contextTokens: '上下文 Token 数',
         outputTokens: '累计输出 Token 数',
-        coldCacheBoost: '缓存未命中时的增幅',
-        cacheHint: '命中率越低，越早触发交接。设为 0 关闭，最大为 4。',
         fillGroup: '会话填充',
         sessionFillEnabled: '回复后补齐步数',
         fillHint: '主会话和本地子代理分别计步。没有工具调用的文本回复（包括反问）结束后，步数不足时自动补齐，必要时开启下一轮。每补一步都会额外请求模型，增加等待时间和 Token 用量，也可能增加费用。可随时停止。',
@@ -80,7 +87,7 @@ window.__ModuleLoader__.load({
         sessionToggleSaving: '正在切换…',
         privacyGroup: '隐私保护',
         contentRedactionEnabled: '内容脱敏',
-        redactionHint: '遮盖 pi-ai 外发消息、工具参数和结果文本中的常见密钥、凭据、邮箱、中国大陆手机号和身份证号。规则可能误报或漏报；不自动还原，工具调用可能失败。本地历史不变；未知适配器及 DeepSeek 官方直连不处理。',
+        redactionHint: '发给 pi-ai 的敏感值会替换为会话内临时令牌；模型最终输出和工具参数中的已知令牌会在本地恢复。映射仅保存在内存，关闭脱敏或会话结束时清理。规则可能误报或漏报；未知适配器及 DeepSeek 官方直连不处理。',
         transcriptGroup: '会话转录',
         transcript: '另存可检索的转录',
         transcriptMaxChars: '转录字符上限',
@@ -101,7 +108,6 @@ window.__ModuleLoader__.load({
         settingsLoading: '正在读取设置…',
         settingsUnavailable: '无法读取设置，请确认会话交接组件已启用。',
         readOnly: '当前配置为只读。',
-        badThreshold: '请检查阈值数值。',
         badDir: '请填写交接目录。',
         changedElsewhere: '配置已在其他地方更新。请放弃更改，按最新设置重新编辑。',
         saveFailed: '保存失败，未保存的修改已保留。请检查设置后重试。',
@@ -111,15 +117,7 @@ window.__ModuleLoader__.load({
         saved: '已保存',
         unsaved: '有未保存的更改',
         inactiveEdits: '已关闭的选项只保留原值。要保存修改，请先重新启用。',
-        subtitle: '长会话的健康检查',
-        pressure: '会话压力',
-        elevatedPressure: '压力偏高',
-        cacheAdjusted: '缓存修正后',
-        health: '健康',
-        normal: '正常',
-        required: '必须交接',
-        normalDesc: '尚未达到交接阈值。',
-        requiredDesc: '已达到阈值。停止普通工作，最多再用一次模型请求收尾，随后自动交接。',
+        subtitle: '下方计数仅供参考，不会触发交接。',
         context: '上下文',
         turns: '轮数',
         steps: '步数',
@@ -134,20 +132,19 @@ window.__ModuleLoader__.load({
         modelHint: '新会话用这个模型启动',
         modelNone: '暂无可用模型',
         modelPrompt: '下个会话模型：{model}。请在调用 session_handoff 时把 model 设为 "{model}"。',
-        threshold: '交接阈值',
         step1: '写入交接文档',
         step2: '开启新会话',
-        step3: '续接指令入队',
+        step3: '确认新会话启动',
         later: '稍后',
         now: '现在交接',
-        early: '提前交接',
         handoff: '交接中…',
         done: '已交接',
         doneDesc: '新会话已就绪。旧会话不再处理新工作，尚未消费的输入保留在旧会话。',
         failed: '交接失败',
         failedDesc: '请检查错误信息，解决后使用 /handoff 重试。',
         retry: '重试交接',
-        waiting: '正在等待旧会话停止并准备续接。',
+        waiting: '正在等待旧会话停止和新会话启动。',
+        openSource: '打开原会话',
         openNew: '打开新会话',
         autoOpened: '已自动切换到新会话',
         sent: '已发送交接指令',
@@ -157,11 +154,11 @@ window.__ModuleLoader__.load({
         aria: '会话交接状态',
         note: '点击后会向当前会话发送交接请求。',
         unavailable: '当前会话不可输入，无法发起交接。',
-        handoffPrompt: '当前会话交接状态：{level}（上下文 {pct}，{turn} 轮，{step} 步）。请执行会话交接：先完成当前安全收尾，写一份完整交接文档并调用 session_handoff 开启新会话。',
+        handoffPrompt: '请执行会话交接（上下文 {pct}，{turn} 轮，{step} 步）：先安全结束当前工作，写一份完整交接文档并调用 session_handoff 开启新会话。',
         promptTitle: '交接提示词',
         promptEdit: '编辑',
         promptCollapse: '收起',
-        promptHint: '可用占位符：{level} 当前等级、{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
+        promptHint: '可用占位符：{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
         promptSourceDefault: '当前使用内置默认文案，点「编辑」可以改。',
         promptSourceCustom: '当前使用你自定义的文案（只保存在这台设备）。',
         promptSourceConfig: '当前使用插件配置里的文案，点「编辑」可在这台设备上覆盖。',
@@ -171,9 +168,9 @@ window.__ModuleLoader__.load({
       en: {
         behavior: 'Handoff behavior',
         autoHandoff: 'Automatic handoff',
-        autoHint: 'When off, you can still use /handoff or Hand off now.',
+        autoHint: 'Hand off a top-level session only when the server confirms the turn limit and requires a new session. When off, you can still use /handoff or Hand off now.',
         autoOpenNewSession: 'Switch to the new session automatically',
-        openHint: 'Open the new session once the continuation is queued, including after /handoff.',
+        openHint: 'Open the new session after confirmed startup, including after /handoff.',
         autoArchiveOldSession: 'Automatically archive the old session after handoff',
         archiveHint: 'Archive once the new session is ready, unless the old session has pending input.',
         language: 'Document and continuation language',
@@ -181,20 +178,30 @@ window.__ModuleLoader__.load({
         dirHint: 'Relative to the session working directory, or an absolute path.',
         template: 'Hand off now instruction',
         templateHint: 'A device-specific instruction in the panel takes priority. Up to 4,000 characters.',
-        thresholds: 'Pressure thresholds',
-        turnsEnabled: 'Turn threshold',
-        stepsEnabled: 'Step threshold',
-        contextEnabled: 'Context thresholds',
-        outputTokensEnabled: 'Output token threshold',
-        thresholdHint: 'Any enabled threshold stops ordinary work. The model gets at most one wrap-up request before the plugin takes over. Enter a context ratio above 0 and at most 1.',
         manual: 'Manual handoff only',
-        manualDesc: 'Automatic threshold handoff is off. You can still hand off here or use /handoff.',
-        metric: 'Metric',
+        serverLimit: 'Waiting for the server turn limit',
+        serverLimitDesc: 'Handoff starts when the server confirms the turn limit and requires a new session. You can also hand off manually at any time.',
+        reserved: 'Checkpoint saved',
+        created: 'Target created',
+        prepared: 'Migration verified',
+        queued: 'Queued',
+        'waiting-workers': 'Waiting for subagents',
+        'model-started': 'Model started, awaiting a successful result',
+        toolConfirmed: 'Work resumed with a successful tool result',
+        textConfirmed: 'Text reply received in the new session',
+        waitHint: 'Model requests have stopped here. Handoff will continue after the subagents settle.',
+        stalled: 'No status change for 5 minutes. Check the subagents if needed. Waiting continues.',
+        workerCount: 'Subagents completed',
+        workerElapsed: 'Elapsed',
+        workerLimit: 'Server turn limit',
+        workerRunning: 'Running',
+        workerDone: 'Completed',
+        workerCheck: 'Verify',
+        conflict: 'Target identity conflict',
+        manualDesc: 'Automatic handoff is off for this session. Choose Hand off now or type /handoff.',
         ratioLabel: 'Context ratio',
         contextTokens: 'Context tokens',
         outputTokens: 'Cumulative output tokens',
-        coldCacheBoost: 'Cold cache boost',
-        cacheHint: 'A lower hit rate raises pressure sooner. Set to 0 to disable. Maximum: 4.',
         fillGroup: 'Session fill',
         sessionFillEnabled: 'Fill missing steps after a reply',
         fillHint: 'The main session and each local subagent count steps separately. After a text reply without tool calls, even a question, fill any missing steps and start another turn if needed. Each extra model request adds time and tokens and may cost more. You can stop at any time.',
@@ -214,7 +221,7 @@ window.__ModuleLoader__.load({
         sessionToggleSaving: 'Updating…',
         privacyGroup: 'Privacy',
         contentRedactionEnabled: 'Redact sensitive content',
-        redactionHint: 'Mask common keys, credentials, emails, and mainland Chinese mobile and ID numbers in messages, tool arguments and results sent via the recognized pi-ai adapter. Rules may misidentify or miss data. Placeholders are not restored and may break tool calls. Local history stays unchanged; unknown adapters and direct DeepSeek requests are excluded.',
+        redactionHint: 'Sensitive values sent to pi-ai are replaced with temporary session tokens; known tokens in final model output and tool arguments are restored locally. The in-memory mapping is cleared when redaction is disabled or the Session ends. Rules may misidentify or miss data; unknown adapters and direct DeepSeek requests are excluded.',
         transcriptGroup: 'Session transcript',
         transcript: 'Save a searchable transcript',
         transcriptMaxChars: 'Transcript character limit',
@@ -235,7 +242,6 @@ window.__ModuleLoader__.load({
         settingsLoading: 'Loading settings…',
         settingsUnavailable: 'Settings unavailable. Check that the Session Handoff component is enabled.',
         readOnly: 'These settings are read-only.',
-        badThreshold: 'Check the threshold values.',
         badDir: 'Enter a handoff directory.',
         changedElsewhere: 'Settings changed elsewhere. Discard changes to edit the latest values.',
         saveFailed: 'Could not save. Your edits are still here. Check the settings and try again.',
@@ -246,15 +252,7 @@ window.__ModuleLoader__.load({
         unsaved: 'Unsaved changes',
         inactiveEdits: 'Disabled settings keep their saved values. Re-enable them to save edits.',
         title: 'Session handoff',
-        subtitle: 'A health check for long conversations',
-        pressure: 'Session pressure',
-        elevatedPressure: 'Elevated pressure',
-        cacheAdjusted: 'Cache-adjusted',
-        health: 'Healthy',
-        normal: 'Normal',
-        required: 'Handoff required',
-        normalDesc: 'No handoff threshold has been reached.',
-        requiredDesc: 'Threshold reached. Ordinary work stops. The model gets at most one request to wrap up before automatic handoff.',
+        subtitle: 'Counts are read-only and never trigger handoff.',
         context: 'Context',
         turns: 'Turns',
         steps: 'Steps',
@@ -269,20 +267,19 @@ window.__ModuleLoader__.load({
         modelHint: 'The fresh session starts with this model',
         modelNone: 'No models available',
         modelPrompt: 'Next session model: {model}. When calling session_handoff, set model to "{model}".',
-        threshold: 'Handoff threshold',
         step1: 'Write the handoff',
         step2: 'Open a fresh session',
-        step3: 'Queue the continuation',
+        step3: 'Confirm startup',
         later: 'Later',
         now: 'Hand off now',
-        early: 'Hand off early',
         handoff: 'Handing off…',
         done: 'Handed off',
         doneDesc: 'The new session is ready. The old session no longer runs work and retains any unread input.',
         failed: 'Handoff failed',
         failedDesc: 'Check the error, resolve it, then retry with /handoff.',
         retry: 'Retry handoff',
-        waiting: 'Waiting for the old session to stop and the continuation to be queued.',
+        waiting: 'Waiting for the old session to stop and the continuation to start.',
+        openSource: 'Open source session',
         openNew: 'Open new session',
         autoOpened: 'Switched to the new session',
         sent: 'Handoff request sent',
@@ -292,11 +289,11 @@ window.__ModuleLoader__.load({
         aria: 'Session handoff status',
         note: 'Click to send a handoff request to this session.',
         unavailable: 'This session cannot accept input right now.',
-        handoffPrompt: 'Current handoff status: {level} (context {pct}, {turn} turns, {step} steps). Safely wrap up the current work, write a complete handoff, and call session_handoff to open a fresh session.',
+        handoffPrompt: 'Please hand off this session (context {pct}, {turn} turns, {step} steps). Safely wrap up the current work, write a complete handoff, and call session_handoff to open a fresh session.',
         promptTitle: 'Handoff instruction',
         promptEdit: 'Edit',
         promptCollapse: 'Close',
-        promptHint: 'Placeholders: {level}, {pct}, {turn}, {step}. Leave it empty to use the built-in wording.',
+        promptHint: 'Placeholders: {pct} context usage, {turn} turns, {step} steps. Leave empty to use the default.',
         promptSourceDefault: 'Using the built-in wording. Edit it to make the request your own.',
         promptSourceCustom: 'Using your custom wording (saved on this device only).',
         promptSourceConfig: 'Using the wording from the plugin config. Edit it to override on this device.',
@@ -304,12 +301,6 @@ window.__ModuleLoader__.load({
         promptReset: 'Reset',
       },
     }
-
-    const metrics = [
-      ['turns', 'turns', 'turnsThreshold', 'turnsEnabled'], ['steps', 'steps', 'stepsThreshold', 'stepsEnabled'],
-      ['context', 'ratioLabel', 'contextThreshold', 'contextEnabled'], ['contextTokens', 'contextTokens', 'contextTokensThreshold', 'contextEnabled'],
-      ['outputTokens', 'outputTokens', 'outputTokensThreshold', 'outputTokensEnabled'],
-    ]
 
     function HandoffSettings({ form, t }) {
       const current = React.useSyncExternalStore(
@@ -324,22 +315,13 @@ window.__ModuleLoader__.load({
 
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
-      const saved = { turnsEnabled: true, stepsEnabled: true, contextEnabled: true, turnsThreshold: 30, stepsThreshold: 900, contextThreshold: 0.85, contextTokensThreshold: 160000, coldCacheBoost: 0.5,
-        outputTokensEnabled: true, outputTokensThreshold: 60000,
-        sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
-      for (const [id, , field] of metrics) {
-        if (id === 'outputTokens') continue
-        saved[field] = base.value[field] ?? base.value[`${id}Urgent`] ?? saved[field]
-      }
+      const saved = { sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
-      // Keep hidden drafts for re-enabling before save, but show and retain the saved numbers while off.
-      const inactive = new Set()
-      for (const [, , field, toggle] of metrics) if (!values[toggle]) inactive.add(field)
-      if (!values.contextEnabled) inactive.add('coldCacheBoost')
-      if (!values.sessionFillEnabled) inactive.add('sessionFillThreshold')
+      // Preserve a hidden fill target draft until the user re-enables session fill.
+      const inactive = key => key === 'sessionFillThreshold' && !values.sessionFillEnabled
       const entries = Object.entries(changes)
-      const edits = entries.filter(([key]) => !inactive.has(key))
+      const edits = entries.filter(([key]) => !inactive(key))
       const busy = status === 'saving'
       const conflict = current.revision !== base.revision && !busy
       function change(key, value) {
@@ -348,13 +330,10 @@ window.__ModuleLoader__.load({
         setDraft(Object.keys(next).length ? { base, changes: next } : null)
         setStatus('')
       }
-      const badThreshold = metrics.some(([id, , key, toggle]) => values[toggle] &&
-        (!Number.isFinite(values[key]) || values[key] <= 0 || (id === 'context' ? values[key] > 1 : !Number.isInteger(values[key])))) ||
-        values.contextEnabled && (!Number.isFinite(values.coldCacheBoost) || values.coldCacheBoost < 0 || values.coldCacheBoost > 4)
       const badFillThreshold = values.sessionFillEnabled &&
         (!Number.isInteger(values.sessionFillThreshold) || values.sessionFillThreshold < 1 || values.sessionFillThreshold > 100)
       const error = conflict ? 'changedElsewhere' : !values.handoffDir.trim() ? 'badDir'
-        : badThreshold ? 'badThreshold' : badFillThreshold ? 'badFillThreshold' : ''
+        : badFillThreshold ? 'badFillThreshold' : ''
       const disabled = !current.writable || busy
       async function save(event) {
         event.preventDefault()
@@ -371,9 +350,9 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const number = (key, min, max, step = 1, label = t(key)) => h('input', {
-        name: key, type: 'number', min, max, step, 'aria-label': label,
-        disabled: inactive.has(key), required: !inactive.has(key), value: inactive.has(key) ? saved[key] : values[key],
+      const number = (key, min, max) => h('input', {
+        name: key, type: 'number', min, max, step: 1, 'aria-label': t(key),
+        disabled: inactive(key), required: !inactive(key), value: inactive(key) ? saved[key] : values[key],
         onChange: e => change(key, e.target.value === '' ? '' : e.target.valueAsNumber),
       })
       const select = (key, options) => h('select', {
@@ -382,9 +361,9 @@ window.__ModuleLoader__.load({
       const row = (key, control, hint, stacked = false) => h('label', { className: stacked ? 'hs-row hs-stack' : 'hs-row' },
         h('span', null, t(key), hint && h('small', null, t(hint))), control)
       const toggle = (key, hint) => {
-        const checked = inactive.has(key) ? saved[key] : values[key]
+        const checked = values[key]
         return row(key, h('input', {
-          name: key, type: 'checkbox', role: 'switch', checked, 'aria-checked': checked, disabled: inactive.has(key),
+          name: key, type: 'checkbox', role: 'switch', checked, 'aria-checked': checked,
           onChange: e => change(key, e.target.checked),
         }), hint)
       }
@@ -402,16 +381,6 @@ window.__ModuleLoader__.load({
               onChange: e => change('handoffDir', e.target.value) }), 'dirHint'),
             row('template', h('textarea', { name: 'handoffPrompt', rows: 3, maxLength: 4000, value: values.handoffPrompt,
               placeholder: t('promptHint'), onChange: e => change('handoffPrompt', e.target.value) }), 'templateHint', true)),
-          section('thresholds',
-            toggle('turnsEnabled'), toggle('stepsEnabled'), toggle('contextEnabled'), toggle('outputTokensEnabled'),
-            h('div', { className: 'hs-metrics' },
-              h('small', null, t('thresholdHint')),
-              h('table', { 'aria-label': t('thresholds') },
-                  h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('metric')), h('th', { scope: 'col' }, t('threshold')))),
-                  h('tbody', null, metrics.map(([key, metric, field]) => h('tr', { key },
-                    h('th', { scope: 'row' }, t(metric)),
-                    h('td', null, number(field, key === 'context' ? 0 : 1, key === 'context' ? 1 : undefined, key === 'context' ? 'any' : 1, `${t(metric)} · ${t('threshold')}`))))))),
-            row('coldCacheBoost', number('coldCacheBoost', 0, 4, 'any'), 'cacheHint')),
           section('fillGroup',
             toggle('sessionFillEnabled', 'fillHint'),
             row('sessionFillThreshold', number('sessionFillThreshold', 1, 100))),
@@ -466,12 +435,6 @@ window.__ModuleLoader__.load({
       .dsh-handoff-settings input[type=number] { width: 120px; font-variant-numeric: tabular-nums; }
       .dsh-handoff-settings input[type=text] { width: 46%; }
       .dsh-handoff-settings textarea { width: 100%; resize: vertical; min-height: 76px; }
-      .dsh-handoff-settings .hs-metrics { padding: 15px 0; }
-      .dsh-handoff-settings table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-top: 8px; }
-      .dsh-handoff-settings :is(td,th) { padding: 4px 0 4px 10px; text-align: left; font-weight: 400; overflow-wrap: anywhere; }
-      .dsh-handoff-settings th:first-child { padding-left: 0; }
-      .dsh-handoff-settings thead { font-size: 12px; color: var(--dsw-alias-label-secondary); }
-      .dsh-handoff-settings td input[type=number] { width: 100%; }
       .dsh-handoff-settings .hs-actions {
         display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; position: sticky;
         bottom: 0; background: var(--hs-surface); border-top: 1px solid var(--hs-line); margin-top: 16px;
@@ -485,20 +448,11 @@ window.__ModuleLoader__.load({
         .dsh-handoff-settings .hs-card { padding: 0 12px; }
         .dsh-handoff-settings .hs-row:not(:has(input[type=checkbox])) { flex-direction: column; align-items: stretch; gap: 6px; }
         .dsh-handoff-settings .hs-row input:not([type=checkbox]) { width: 100%; }
-        .dsh-handoff-settings :is(td,th) { padding-left: 4px; font-size: 12px; }
-        .dsh-handoff-settings td input[type=number] { appearance: textfield; padding: 7px 3px; }
-        .dsh-handoff-settings td input::-webkit-inner-spin-button { appearance: none; }
         .dsh-handoff-settings .hs-actions { justify-content: flex-end; }
         .dsh-handoff-settings .hs-actions small:empty { display: none; }
         .dsh-handoff-settings .hs-actions small { flex-basis: 100%; }
       }
     `
-
-    const LEVEL_COLOR = {
-      normal: 'var(--dsw-alias-state-success-primary, #16a34a)',
-      required: 'var(--dsw-alias-state-error-primary, #dc2626)',
-    }
-    const DISABLED_COLOR = 'var(--dsw-alias-label-tertiary, rgba(0,0,0,.4))'
 
     // Module-level so returning to the old Session does not bounce the user
     // into the new one again (the component remounts when the view changes).
@@ -538,64 +492,6 @@ window.__ModuleLoader__.load({
       return `${Math.round(value * 100)}%`
     }
 
-    // Host metric values include the cold-cache adjustment; view.ratio is raw context usage.
-    function metricPressure({ enabled, value, threshold }) {
-      if (enabled === false || !Number.isFinite(value) || !Number.isFinite(threshold) || threshold <= 0) return null
-      return Math.max(0, value / threshold)
-    }
-
-    function pressurePercent(ratio) {
-      // 0.72 / 0.8 is just below 0.9 in floating point. Keep the label and color in sync.
-      return Math.floor((ratio + Number.EPSILON) * 100)
-    }
-
-    function pressureColor(percent) {
-      if (percent >= 90) return LEVEL_COLOR.required
-      if (percent >= 70) return 'var(--dsw-alias-state-warn-primary)'
-      if (percent >= 50) return LEVEL_COLOR.normal
-      return 'var(--dsw-alias-state-idle-primary)'
-    }
-
-    function levelLabel(t, level) {
-      return t(level === 'required' ? 'required' : 'normal')
-    }
-
-    function levelDesc(t, level) {
-      return t(level === 'required' ? 'requiredDesc' : 'normalDesc')
-    }
-
-    function MetricBar({ id, metric, view, t }) {
-      const ratio = metricPressure(metric)
-      const percent = ratio === null ? null : pressurePercent(ratio)
-      const format = id === 'context' ? pct : value => String(Math.round(value))
-      const value = id === 'context' ? view.ratio : metric.value
-      const label = id === 'context' && ratio !== null && metric.value > value
-        ? `${t(id)} · ${t('cacheAdjusted')} ${pct(metric.value)}` : t(id)
-      return h(
-        'div',
-        { className: 'dsh-handoff-metric' },
-        h(
-          'div',
-          { className: 'dsh-handoff-metric-head' },
-          h('span', { className: 'dsh-handoff-metric-label' }, label),
-          h(
-            'span',
-            { className: 'dsh-handoff-metric-value' },
-            h('strong', null, format(value || 0)),
-            h('span', { className: 'dsh-handoff-metric-threshold' }, ` / ${format(metric.threshold || 0)}`),
-          ),
-        ),
-        ratio !== null && h(
-          'div',
-          { className: 'dsh-handoff-track', title: `${label} · ${t('pressure')} ${percent}%` },
-          h('span', {
-            className: 'dsh-handoff-fill',
-            style: { width: pct(Math.min(1, ratio)), background: pressureColor(percent) },
-          }),
-        ),
-      )
-    }
-
     function FillProgress({ saved, view, t }) {
       if (!view.fillScope || !(saved?.sessionFillEnabled ?? view.fillEnabled)) return null
       const target = saved?.sessionFillThreshold ?? view.fillThreshold
@@ -608,6 +504,26 @@ window.__ModuleLoader__.load({
         ...(known && { role: 'progressbar', 'aria-label': t('fillProgress'), 'aria-valuenow': Math.min(step, target),
           'aria-valuemax': target, 'aria-valuetext': count, style: { '--fill-progress': `${Math.min(1, step / target) * 100}%` } }),
       }, `${t('fillGroup')} ${count}`)
+    }
+
+    function WorkerProgress({ wait, t }) {
+      const [now, setNow] = React.useState(Date.now())
+      React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [])
+      const elapsed = Math.max(0, Math.floor((now - wait.since) / 1000))
+      const time = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0')
+      const completed = wait.workers.filter(w => w.status === 'completed').length
+      const stalled = now - (wait.updatedAt ?? wait.since) >= 300000
+      return h('div', { className: 'dsh-handoff-workers' },
+        h('p', null, [wait.limit && t('workerLimit') + ' ' + wait.limit, t('workerElapsed') + ' ' + time,
+          t('workerCount') + ' ' + completed + ' / ' + wait.workers.length].filter(Boolean).join(' · ')),
+        h('ul', null, ...wait.workers.map(({ label, status }, i) => {
+          const key = status === 'completed' ? 'workerDone' : status === 'running' ? 'workerRunning' : 'workerCheck'
+          return h('li', { key: i }, h('span', { title: label }, label), h('span', null, t(key)))
+        })),
+        stalled && h('p', null, t('stalled')))
     }
 
     function HandoffStrip(props) {
@@ -664,6 +580,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const id = view?.newSessionId
         if (typeof id !== 'string' || id === '') return undefined
+        if (view?.handoffPending || view?.handoffFailed) return undefined
         if (!sessionEnabled || settings?.status === 'loading') return undefined
         if (view?.autoOpenNewSession === false) return undefined
         const api = getUiWorkspace?.()
@@ -694,7 +611,7 @@ window.__ModuleLoader__.load({
           }
         }, 350)
         return undefined
-      }, [form, getSessions, getUiWorkspace, sessionEnabled, sessionId, settings?.status, view?.newSessionId, view?.autoOpenNewSession])
+      }, [form, getSessions, getUiWorkspace, sessionEnabled, sessionId, settings?.status, view?.newSessionId, view?.autoOpenNewSession, view?.handoffPending, view?.handoffFailed])
 
       React.useEffect(() => {
         if (open) toggleRef.current?.focus?.()
@@ -710,14 +627,8 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [sent, view?.handoffPending, view?.handoffFailed, view?.handoffSucceeded])
 
-      const rows = Array.isArray(view?.metrics) ? view.metrics : []
-      const peak = rows.reduce((highest, metric) => {
-        const ratio = metricPressure(metric)
-        return ratio !== null && (!highest || ratio > highest.ratio) ? { id: metric.id, ratio } : highest
-      }, null)
-      const manual = view?.autoHandoff === false || (rows.length > 0 && rows.every(metric => !metric.enabled))
+      const serverOnly = view?.autoHandoff === true && view.fillScope === 'main'
       const failed = view?.handoffFailed === true && !view.handoffPending && !view.handoffSucceeded
-      const level = failed || (!manual && view?.level === 'required') ? 'required' : 'normal'
       const ratio = Number(view?.ratio) || 0
       const turn = Number(view?.turn) || 0
       const step = Number(view?.step) || 0
@@ -730,21 +641,28 @@ window.__ModuleLoader__.load({
       const succeeded = view?.handoffSucceeded === true
       const pending = view?.handoffPending === true || (sent && !failed && !succeeded)
       const waiting = view == null
-      const peakPercent = pressurePercent(peak?.ratio ?? 0)
-      const accent = waiting || !sessionEnabled ? DISABLED_COLOR : succeeded ? LEVEL_COLOR.normal
-        : failed || pending ? LEVEL_COLOR.required : pressureColor(peakPercent)
-      const pressureLabel = sessionEnabled && peak ? `${t('pressure')} ${peakPercent}% · ${t(peak.id)}` : ''
-      const canOpen = sessionEnabled && succeeded && typeof view?.newSessionId === 'string' && view.newSessionId !== ''
+      const status = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done'
+        : pending ? 'pending' : failed ? 'failed' : serverOnly ? 'server' : 'manual'
+      const accent = waiting || !sessionEnabled ? 'var(--dsw-alias-label-tertiary)'
+        : succeeded ? 'var(--dsw-alias-state-success-primary)' : failed ? 'var(--dsw-alias-state-error-primary)'
+        : pending ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)'
+      const linkedId = view?.newSessionId || (failed && view?.previousSessionId)
+      const canOpen = sessionEnabled && (succeeded || failed || pending) && typeof linkedId === 'string' && linkedId !== ''
       const inputWarning = !inputActions ? t('unavailable') : inputReady === true ? undefined
         : t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
       const canRequestHandoff = sessionEnabled && !!inputActions && inputReady === true && !succeeded && !pending
-      const statusLabel = !sessionEnabled ? t('sessionDisabled') : succeeded ? t('done') : pending ? t('handoff') : failed ? t('failed') : manual ? t('manual')
-        : level === 'normal' && peakPercent >= 70 ? t('elevatedPressure') : levelLabel(t, level)
-      const description = !sessionEnabled ? t('sessionDisabledDesc') : succeeded ? t('doneDesc') : pending ? t('waiting') : failed ? t('failedDesc') : manual ? t('manualDesc') : levelDesc(t, level)
-      const ringLevel = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done' : pending ? 'pending' : level
-      const detail = waiting ? t('noData') : canOpen ? t('openNew')
+      const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
+      const workerWait = pending && view?.workerWait
+      const confirmation = view?.handoffConfirmation
+      const completedLabel = confirmation === 'tool' ? t('toolConfirmed') : confirmation === 'text' ? t('textConfirmed') : t('done')
+      const statusLabel = !sessionEnabled ? t('sessionDisabled') : succeeded ? completedLabel : pending ? stage || t('handoff')
+        : failed ? t('failed') : t(serverOnly ? 'serverLimit' : 'manual')
+      const description = !sessionEnabled ? t('sessionDisabledDesc') : succeeded ? t('doneDesc') : workerWait ? t('waitHint')
+        : pending ? t('waiting') : failed ? t('failedDesc') : t(serverOnly ? 'serverLimitDesc' : 'manualDesc')
+      const openLabel = view?.newSessionId ? t('openNew') : t('openSource')
+      const detail = waiting ? t('noData') : canOpen ? [statusLabel, failed && stage, openLabel].filter(Boolean).join(' · ')
         : `${statusLabel} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`
-      const triggerLabel = [t('title'), pressureLabel, detail].filter(Boolean).join(' · ')
+      const triggerLabel = `${t('title')} · ${detail}`
 
       const toggleSession = React.useCallback(async () => {
         if (!toggleReady || toggleBusy) return
@@ -800,7 +718,7 @@ window.__ModuleLoader__.load({
           .replaceAll('{pct}', pct(ratio))
           .replaceAll('{turn}', String(turn))
           .replaceAll('{step}', String(step))
-          .replaceAll('{level}', levelLabel(t, level))
+          .replaceAll('{level}', statusLabel)
         const chosen = presets.find((row) => row.id === preset)
         if (chosen !== undefined && chosen.broken !== true) {
           prompt += `\n\n${t('modePrompt').replace('{name}', chosen.name ?? chosen.id).replaceAll('{id}', chosen.id)}`
@@ -813,10 +731,10 @@ window.__ModuleLoader__.load({
         inputActions.submit()
         setSent(true)
         setOpen(false)
-      }, [activePrompt, canRequestHandoff, failed, inputActions, level, model, models, preset, presets, ratio, step, t, turn])
+      }, [activePrompt, canRequestHandoff, failed, inputActions, model, models, preset, presets, ratio, statusLabel, step, t, turn])
 
       const openNewSession = React.useCallback(() => {
-        const id = view?.newSessionId
+        const id = linkedId
         if (typeof id !== 'string' || id === '') return
         const api = getUiWorkspace?.()
         if (typeof api?.openSession !== 'function') return
@@ -827,7 +745,7 @@ window.__ModuleLoader__.load({
             .then(() => api.openSession(id))
             .catch(() => {})
         }
-      }, [getSessions, getUiWorkspace, view?.newSessionId])
+      }, [getSessions, getUiWorkspace, linkedId])
 
       return h(
         'div',
@@ -843,7 +761,6 @@ window.__ModuleLoader__.load({
                'aria-label': t('aria'),
                'aria-labelledby': panelTitleId,
                'aria-modal': 'false',
-               style: { '--handoff-accent': accent },
              },
             h(
               'div',
@@ -852,7 +769,7 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'dsh-handoff-pop-title' },
                  h('strong', { id: panelTitleId }, t('title')),
-                h('span', null, pressureLabel || t('subtitle')),
+                h('span', null, t('subtitle')),
               ),
               h(
                 'button',
@@ -874,6 +791,7 @@ window.__ModuleLoader__.load({
                 { className: 'dsh-handoff-status-copy' },
                 h('strong', { style: { color: accent } }, statusLabel),
                  h('p', { role: 'status' }, description),
+                 sessionEnabled && workerWait && h(WorkerProgress, { wait: workerWait, t }),
                ),
              ),
              h(
@@ -900,13 +818,11 @@ window.__ModuleLoader__.load({
                  toggleStatus ? t(toggleStatus) : !toggleReady ? t('sessionToggleUnavailable') : ''),
              ),
              sessionEnabled && h(FillProgress, { saved, view, t }),
-             h(
-               'div',
-              { className: 'dsh-handoff-metrics' },
-              ...rows.map((metric) =>
-                h(MetricBar, { key: metric.id, id: metric.id, metric, view, t }),
-              ),
-            ),
+             h('dl', { className: 'dsh-handoff-metrics' }, ...[
+               ['turns', turn], ['steps', step], ['ratioLabel', pct(ratio)],
+               ['contextTokens', view.tokenCount ?? view.lastInputTokens], ['outputTokens', view.outputTokens],
+             ].map(([label, value]) => h('div', { key: label, className: 'dsh-handoff-metric' },
+               h('dt', null, t(label)), h('dd', null, String(value ?? '—'))))),
             !failed && presets.length > 0 &&
               h(
                 'div',
@@ -1035,14 +951,11 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   className: 'dsh-handoff-button dsh-handoff-button-primary',
-                   style: manual && !succeeded
-                    ? { background: 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)' }
-                    : { background: LEVEL_COLOR[level] },
                   onClick: canOpen ? openNewSession : requestHandoff,
                   disabled: !canOpen && !canRequestHandoff,
                   title: canOpen ? undefined : inputWarning,
                 },
-                  canOpen ? t('openNew') : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : manual || level === 'required' ? t('now') : t('early'),
+                canOpen ? openLabel : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : t('now'),
               ),
             ),
             !canOpen && inputWarning
@@ -1054,50 +967,20 @@ window.__ModuleLoader__.load({
           {
             type: 'button',
             className: 'dsh-handoff-bar dsh-handoff-icon-trigger',
-            'data-level': ringLevel,
+            'data-status': status,
             disabled: waiting,
             'aria-expanded': !waiting && open ? 'true' : 'false',
             'aria-controls': panelId,
             'aria-label': triggerLabel,
-            title: canOpen ? `${triggerLabel} · ${view.newSessionId}` : triggerLabel,
+            title: canOpen ? triggerLabel + ' · ' + linkedId : triggerLabel,
             style: { color: accent },
             onClick: canOpen ? openNewSession : () => setOpen(!open),
           },
-          (() => {
-            const ringRadius = 5
-            const ringLength = 2 * Math.PI * ringRadius
-            const ringRatio = Math.min(1, peak?.ratio ?? 0)
-            return h(
-              'svg',
-              {
-                className: 'dsh-handoff-ring',
-                width: 14,
-                height: 14,
-                viewBox: '0 0 14 14',
-                'data-level': ringLevel,
-                'aria-hidden': 'true',
-              },
-              h('circle', {
-                cx: 7,
-                cy: 7,
-                r: ringRadius,
-                fill: 'none',
-                stroke: waiting ? DISABLED_COLOR : 'var(--dsw-alias-bg-layer-2, rgba(0,0,0,.12))',
-                strokeWidth: 2,
-              }),
-              h('circle', {
-                cx: 7,
-                cy: 7,
-                r: ringRadius,
-                fill: 'none',
-                stroke: accent,
-                strokeWidth: 2,
-                strokeLinecap: 'round',
-                strokeDasharray: `${Math.round(ringRatio * ringLength * 100) / 100} ${ringLength}`,
-                transform: 'rotate(-90 7 7)',
-              }),
-            )
-          })(),
+          h('svg', {
+            className: 'dsh-handoff-icon', width: 16, height: 16, viewBox: '0 0 24 24',
+            fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round',
+            strokeLinejoin: 'round', 'aria-hidden': 'true',
+          }, h('path', { d: 'M3 7h18l-4-4M21 17H3l4 4' })),
         ),
       )
     }
@@ -1146,18 +1029,16 @@ window.__ModuleLoader__.load({
         outline-offset: 1px;
       }
       .dsh-handoff-bar:disabled { cursor: default; opacity: .55; }
-      .dsh-handoff-ring { flex: 0 0 auto; }
-      .dsh-handoff-ring[data-level="required"],
-      .dsh-handoff-ring[data-level="pending"] {
-         animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
+      .dsh-handoff-icon { flex: 0 0 auto; }
+      .dsh-handoff-bar[data-status="pending"] .dsh-handoff-icon {
+        animation: dsh-handoff-pulse 1.8s ease-in-out infinite;
       }
-      .dsh-handoff-ring[data-level="disabled"] { opacity: .65; }
       @keyframes dsh-handoff-pulse {
         0%, 100% { opacity: 1; }
         50% { opacity: .55; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .dsh-handoff-ring { animation: none !important; }
+        .dsh-handoff-icon { animation: none !important; }
       }
       .dsh-handoff-pop {
         position: absolute;
@@ -1215,7 +1096,11 @@ window.__ModuleLoader__.load({
         margin-top: 4px;
         flex: 0 0 auto;
       }
-      .dsh-handoff-status-copy { display: flex; flex-direction: column; gap: 3px; }
+      .dsh-handoff-status-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+      .dsh-handoff-workers ul { max-height: 120px; overflow: auto; padding: 0; margin: 5px 0 0; }
+      .dsh-handoff-workers li { display: flex; gap: 8px; justify-content: space-between; font-size: 11px; line-height: 1.7; }
+      .dsh-handoff-workers li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dsh-handoff-workers li span:last-child { flex-shrink: 0; }
       .dsh-handoff-status-copy strong { font-size: 12px; }
       .dsh-handoff-status-copy p {
          margin: 0;
@@ -1252,7 +1137,10 @@ window.__ModuleLoader__.load({
       .dsh-handoff-session-toggle-label input:checked::before { transform: translateX(14px); }
       .dsh-handoff-session-toggle-label input:disabled { cursor: default; opacity: .55; }
       .dsh-handoff-toggle-status { margin: 5px 0 0; }
-      .dsh-handoff-metrics { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
+      .dsh-handoff-metrics { margin: 0 0 12px; font-size: 12px; }
+      .dsh-handoff-metric { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
+      .dsh-handoff-metric dt { color: var(--dsw-alias-label-secondary); }
+      .dsh-handoff-metric dd { margin: 0; font-variant-numeric: tabular-nums; }
       .dsh-handoff-mode {
         display: flex;
         align-items: center;
@@ -1275,39 +1163,6 @@ window.__ModuleLoader__.load({
         font-size: 11px;
     }
       .dsh-handoff-mode-hint { font-size: 10px; opacity: .75; }
-      .dsh-handoff-metric-head {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        margin-bottom: 4px;
-        font-size: 11px;
-      }
-      .dsh-handoff-metric-label { color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65)); }
-      .dsh-handoff-metric-value strong { font-size: 11px; }
-      .dsh-handoff-metric-threshold { color: var(--dsw-alias-label-secondary, rgba(0,0,0,.45)); }
-      .dsh-handoff-track {
-        position: relative;
-        height: 5px;
-        border-radius: 999px;
-        background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.08));
-        overflow: hidden;
-      }
-      .dsh-handoff-fill {
-        position: absolute;
-        left: 0;
-        top: 0;
-        bottom: 0;
-        border-radius: 999px;
-        transition: width .18s ease, background .18s ease;
-      }
-      .dsh-handoff-marker {
-        position: absolute;
-        top: -2px;
-        bottom: -2px;
-        width: 1px;
-        background: var(--dsw-alias-label-secondary, rgba(0,0,0,.35));
-        opacity: .6;
-      }
       .dsh-handoff-prompt {
         margin-bottom: 10px;
         padding: 9px 10px;
@@ -1396,7 +1251,8 @@ window.__ModuleLoader__.load({
       .dsh-handoff-button-secondary:hover { background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.04)); }
       .dsh-handoff-button-primary {
         border: 1px solid transparent;
-        color: #fff;
+        background: var(--dsw-alias-brand-primary);
+        color: var(--dsw-alias-bg-base);
       }
       .dsh-handoff-button-primary:hover { filter: brightness(1.05); }
       .dsh-handoff-note {

@@ -1,21 +1,25 @@
+import { randomUUID } from 'node:crypto'
 import { isSecretKey, redactText } from './redaction-rules.js'
 
-// pi-ai parses tool arguments as JSON. Match decoded values, not their escapes.
-function redactArguments(raw) {
+const tokenPattern = /\[\[DSHR:[0-9a-f-]{36}\]\]/g
+const staticReplace = (_value, kind) => ({ email: '[EMAIL]', 'id-card': '[ID_CARD]', phone: '[PHONE]' }[kind] ?? '[REDACTED]')
+
+function redactArguments(raw, replace) {
+  replace ??= staticReplace
   let data
   try {
     data = JSON.parse(raw)
   } catch (error) {
-    if (error instanceof SyntaxError) return redactText(raw)
+    if (error instanceof SyntaxError) return redactText(raw, replace)
     throw error
   }
   let changed = false
   const json = JSON.stringify(data, (key, value) => {
     let next = value
-    if (isSecretKey(key) && value != null) next = '[REDACTED]'
-    else if (typeof value === 'string') next = redactText(value)
+    if (isSecretKey(key) && value != null) next = replace(String(value))
+    else if (typeof value === 'string') next = redactText(value, replace)
     else if (typeof value === 'number' && Number.isInteger(value)) {
-      const masked = redactText(String(value))
+      const masked = redactText(String(value), replace)
       if (masked !== String(value)) next = masked
     }
     if (value !== next) changed = true
@@ -24,13 +28,13 @@ function redactArguments(raw) {
   return changed ? json : raw
 }
 
-function redactMessage(message) {
+function redactMessage(message, replace) {
   const content = message.content.map(block => {
     if (block.type === 'text' || block.type === 'reasoning') {
-      const text = redactText(block.text)
+      const text = redactText(block.text, replace)
       if (text !== block.text) return Object.freeze({ ...block, text })
     } else if (block.type === 'tool-call') {
-      const args = redactArguments(block.arguments)
+      const args = redactArguments(block.arguments, replace)
       if (args !== block.arguments) return Object.freeze({ ...block, arguments: args })
     }
     return block
@@ -45,12 +49,46 @@ function redactMessage(message) {
   return Object.freeze(result)
 }
 
+function restoreText(text, reverse) {
+  return text.replace(tokenPattern, token => reverse.get(token) ?? token)
+}
+
+function restoreArguments(raw, reverse) {
+  let data
+  try {
+    data = JSON.parse(raw)
+  } catch (error) {
+    if (error instanceof SyntaxError) return restoreText(raw, reverse)
+    throw error
+  }
+  let changed = false
+  const json = JSON.stringify(data, (key, value) => {
+    const next = typeof value === 'string' ? restoreText(value, reverse) : value
+    if (next !== value) changed = true
+    return next
+  })
+  return changed ? json : raw
+}
+
+function restoreBlock(block, reverse) {
+  if (block.type === 'text' || block.type === 'reasoning') {
+    const text = restoreText(block.text, reverse)
+    if (text !== block.text) return Object.freeze({ ...block, text })
+  } else if (block.type === 'tool-call') {
+    const args = restoreArguments(block.arguments, reverse)
+    if (args !== block.arguments) return Object.freeze({ ...block, arguments: args })
+  }
+  return block
+}
+
 export function installContentRedaction(ctx, getConfig) {
   let release
+  const sessions = new Map()
   function update() {
     if (!getConfig().contentRedactionEnabled) {
       release?.()
       release = undefined
+      sessions.clear()
       return
     }
     if (release) return
@@ -60,20 +98,38 @@ export function installContentRedaction(ctx, getConfig) {
       ctx.logger?.warn?.('session-handoff: content redaction unavailable on this DSH build')
       return
     }
-    // Repeated steps share frozen history. Never retain a Session or cache mutable input.
-    const history = new WeakMap()
+    function stateFor(sessionId, provider) {
+      let providers = sessions.get(sessionId)
+      if (!providers) sessions.set(sessionId, providers = new Map())
+      let state = providers.get(provider)
+      if (!state) {
+        state = { forward: new Map(), reverse: new Map(), history: new WeakMap() }
+        providers.set(provider, state)
+      }
+      return state
+    }
     function forAdapter(options, adapter) {
       const request = original.call(this, options, adapter)
       if (!release || this.adapters !== llm.adapters || adapter?.constructor?.name !== 'PiAiAdapter') return request
       const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : ''
       if (sessionId !== '' && getConfig().disabledSessionIds?.includes?.(sessionId)) return request
       try {
-        const system = typeof request.system === 'string' ? redactText(request.system) : request.system
+        const state = sessionId === '' ? undefined : stateFor(sessionId, options.provider)
+        const replace = state ? value => {
+          let token = state.forward.get(value)
+          if (!token) {
+            token = `[[DSHR:${randomUUID()}]]`
+            state.forward.set(value, token)
+            state.reverse.set(token, value)
+          }
+          return token
+        } : staticReplace
+        const system = typeof request.system === 'string' ? redactText(request.system, replace) : request.system
         const messages = request.messages.map(message => {
-          if (history.has(message)) return history.get(message)
-          const masked = redactMessage(message)
-          if (Object.isFrozen(message) && Object.isFrozen(message.content) && message.content.every(Object.isFrozen)) {
-            history.set(message, masked)
+          if (state?.history.has(message)) return state.history.get(message)
+          const masked = redactMessage(message, replace)
+          if (state && Object.isFrozen(message) && Object.isFrozen(message.content) && message.content.every(Object.isFrozen)) {
+            state.history.set(message, masked)
           }
           return masked
         })
@@ -84,11 +140,34 @@ export function installContentRedaction(ctx, getConfig) {
         throw new Error('session-handoff: pi-ai request blocked because content redaction failed')
       }
     }
-    release = ctx.accessor('llm:forAdapter', { get: () => forAdapter })
+    const releaseAdapter = ctx.accessor('llm:forAdapter', { get: () => forAdapter })
+    const offStream = ctx.on('llm/stream', function (options, next) {
+      if (!release || this.adapters !== llm.adapters) return next()
+      const sessionId = typeof options?.sessionId === 'string' ? options.sessionId : ''
+      if (sessionId !== '' && getConfig().disabledSessionIds?.includes?.(sessionId)) return next()
+      if (sessionId === '') return next()
+      const source = next()
+      return (async function* () {
+        let reverse
+        for await (const chunk of source) {
+          reverse ??= sessions.get(sessionId)?.get(options?.provider)?.reverse
+          if (chunk.type === 'block-end') {
+            if (!reverse?.size) {
+              yield chunk
+              continue
+            }
+            const block = restoreBlock(chunk.block, reverse)
+            yield block === chunk.block ? chunk : Object.freeze({ ...chunk, block })
+          } else yield chunk
+        }
+      })()
+    })
+    const offDisposed = ctx.on('session/disposed', session => sessions.delete(session.id))
+    release = () => { offDisposed(); offStream(); releaseAdapter() }
   }
   update()
   const off = ctx.on('loader/volatile-update', paths => {
     if (paths.some(([key]) => key === 'contentRedactionEnabled')) update()
   })
-  return () => { off(); release?.(); release = undefined }
+  return () => { off(); release?.(); release = undefined; sessions.clear() }
 }

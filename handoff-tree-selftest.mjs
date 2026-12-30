@@ -34,12 +34,10 @@ const started = [], ended = [], admissions = []
 const pending = Promise.withResolvers(), archived = Promise.withResolvers(), succeeded = Promise.withResolvers()
 const handles = []
 const waiting = Promise.withResolvers()
-const fallback = process.argv.includes('--fallback')
-const parentOnly = process.argv.includes('--parent-online')
 const fork = process.argv.includes('--fork')
 const lateUser = process.argv.includes('--late-user')
-const lastChild = process.argv.includes('--two-hops') ? 2 : 1
-const threshold = parentOnly ? 3 : 2
+const reload = process.argv.includes('--reload')
+const longChild = process.argv.includes('--two-hops')
 globalThis.fetch = () => { throw new Error('No network in this test') }
 
 class Offline extends LlmAdapter {
@@ -50,23 +48,15 @@ class Offline extends LlmAdapter {
     calls.set(id, n)
     const messages = request.messages.flatMap(m => m.content.map(b => b.text)).join('\n')
     let block
-    if (parentOnly && id === 'root') {
-      admissions.push(messages)
-      block = text('ack')
-    } else if (id === started[lastChild]?.id) {
-      assert.match(messages, /verify parser/)
-      assert.equal(messages.split('[Subagent handoff]').length, 2, 'do not nest old handoff prompts')
-      assert.match(messages, fallback ? /Automatic handoff/ : /old child progress/)
-      assert.doesNotMatch(messages, /<session-pressure>/)
-      block = text('final parser result ' + 'x'.repeat(800) + ' end of evidence')
-    } else if (n < threshold) {
-      if (id !== 'root' && !parentOnly) await waiting.promise
-      block = { type: 'tool-call', name: 'advance', id: `advance-${id}-${n}`, arguments: '{}' }
+    if (id === 'root') {
+      block = text('The host owns the verified limit handoff.')
+    } else if (started.some(child => child.id === id)) {
+      await waiting.promise
+      block = longChild && n < 4 ? { type: 'tool-call', name: 'advance', id: `advance-${id}-${n}`, arguments: '{}' }
+        : text('final parser result ' + 'x'.repeat(800) + ' end of evidence')
     } else {
-      assert.equal(n, threshold)
-      assert.match(messages, /<session-pressure>/)
-      block = fallback ? text('at limit') : { type: 'tool-call', name: 'session_handoff', id: `handoff-${id}`,
-        arguments: JSON.stringify({ summary: id === 'root' ? 'root progress' : 'old child progress', nextPrompt: 'verify remaining changes' }) }
+      assert.match(messages, /verify parser|final parser result/)
+      block = text('Continuation checked the parser result.')
     }
     yield { type: 'block-start', index: 0, blockType: block.type }
     yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
@@ -103,17 +93,18 @@ async function test() {
   const timeline = ctx.get('timeline')
   let root, fresh
   ctx.provide('sessionController', {
-    async create() {
-      assert.equal(ended.length, lastChild + 1, 'all activations must settle before creation')
+    async create({ sessionId }) {
+      assert.equal(ended.length, 1, 'the manual handoff waits for the original child to settle')
       assert.equal(root.status, 'idle')
-      fresh = await create('fresh')
+      fresh = await create(sessionId)
       return { sessionId: fresh.id }
     },
     resolveAgent: () => ({ agent: fresh }),
-    prompt({ content }) {
+    prompt({ content, requestId }) {
       assert.deepEqual(timeline.stateOf(fresh.session).view, timeline.stateOf(root.session).view)
       admissions.push(content[0].text)
       root.session.append('workspace/changes', { turn: 1 })
+      fresh.followup(createUserMessage({ content, source: { kind: 'user', rpcId: requestId } }))
       return { accepted: true }
     },
   })
@@ -127,7 +118,8 @@ async function test() {
     if (e.data.source.status === 'succeeded') succeeded.resolve()
   })
   ctx.on('workspace/session-archived', () => archived.resolve())
-  await ctx.plugin(plugin, { language: 'en', handoffDir, stepsThreshold: threshold, subagentMaxItems: 0, subagentChars: 250 })
+  const settings = { language: 'en', handoffDir, subagentMaxItems: 0, subagentChars: 250 }
+  const fiber = await ctx.plugin(plugin, settings)
   root = await create('root')
   const now = Date.now()
   await timeline.append(root.session, 'plugin:timeline/tree', { version: 1, sessionId: root.id, callId: 'original',
@@ -136,15 +128,45 @@ async function test() {
   assert.equal(service.capacityOf(root).limit, 1)
   const old = await service.startActivation({ provider: fork ? 'fork' : 'spawn', label: 'Parser', parent: root, delivery: 'parent',
     signal: new AbortController().signal, prompt: [text('verify parser')] })
-  if (!parentOnly) {
-    root.followup(createUserMessage({ content: [text('continue project')], source: { kind: 'user' } }))
-    await pending.promise
+  const handoff = ctx.get('tools').get('session_handoff', root)
+  const triggeredAt = Date.now()
+  const handoffRequest = await handoff.execute({ summary: 'root progress', nextPrompt: 'verify remaining changes' }, {
+    agent: root, automatic: true, signal: new AbortController().signal,
+    limit: { turn: 1, step: 2, turns: 37, reason: 'Session limit (37 turns)', from: root.session.seq, triggeredAt },
+    concludeTurn() {},
+  })
+  assert.equal(handoffRequest.status, 'pending')
+  await Promise.race([pending.promise, archived.promise])
+  const view = ctx.get('sessionProjections').getProjections(root.session, ['sessionHandoffPressure']).values.sessionHandoffPressure
+  assert.equal(view.handoffStage, 'waiting-workers')
+  assert.equal(view.workerWait.workers.length, 1)
+  assert.equal(view.workerWait.workers[0].status, 'running')
+  if (reload) {
+    const from = root.session.seq
+    await ctx.get('sessions').flush(root.session)
+    await fiber.dispose()
+      await ctx.get('sessions').flush(root.session)
+      await fiber.dispose()
+      const restored = Promise.withResolvers()
+      const off = ctx.on('session/event', (s, e) => {
+        if (s.id === 'root' && e.seq >= from && e.data.source?.record?.stage === 'waiting-workers') restored.resolve()
+      })
+      await ctx.plugin(plugin, settings)
+      await Promise.race([restored.promise, archived.promise])
+      off()
+      const after = ctx.get('sessionProjections').getProjections(root.session, ['sessionHandoffPressure']).values.sessionHandoffPressure
+      assert.deepEqual(after.workerWait.workers, view.workerWait.workers)
+      assert.equal(after.workerWait.since, view.workerWait.since)
+    }
     assert.equal(admissions.length, 0)
     if (lateUser) root.followup(createUserMessage({ content: [text('late user input')], source: { kind: 'user' } }))
     waiting.resolve()
+    await old.result
     await (lateUser ? succeeded.promise : archived.promise)
     if (lateUser) {
       await root.whenIdle()
+      // The success notice is published before the durability barrier returns.
+      await ctx.get('sessions').flush(root.session)
       assert.equal(root.inbox.nextTurn[0].content[0].text, 'late user input')
       assert.doesNotMatch(admissions[0], /late user input/)
     }
@@ -162,19 +184,13 @@ async function test() {
     const files = (await readdir(handoffDir)).filter(n => n.endsWith('-root.md'))
     assert.equal(files.length, 1)
     assert.match(await readFile(join(handoffDir, files[0]), 'utf8'), /end of evidence/)
-  } else {
-    await old.result
-    do { await root.whenIdle() } while (await service.waitForTreeWork(root))
-    assert.match(admissions[0], /handed off to subagent/)
-    assert.match(admissions.at(-1), /final parser result/)
-  }
-  assert.equal(started.length, lastChild + 1)
-  assert.equal(started[1].provider, 'spawn')
-  assert.notEqual(started[1].id, old.childId)
-  assert.equal(started[1].parentSessionId, 'root')
-  assert.equal(ended[lastChild].stopReason, 'completed')
+  assert.equal(started.length, 1, 'high local subagent steps do not start a replacement child')
+  assert.equal(started[0].provider, fork ? 'fork' : 'spawn')
+  assert.equal(started[0].parentSessionId, 'root')
+  assert.equal(ended[0].stopReason, 'completed')
+  assert.equal(calls.get(old.childId), longChild ? 4 : 1, 'the child may do multiple local steps without auto-handoff')
   assert.equal(service.capacityOf(root).running, 0)
-  console.log('handoff-tree-selftest: ok', { fallback, parentOnly, fork, lateUser, lastChild })
+  console.log('handoff-tree-selftest: ok', { fork, lateUser, longChild, reload })
 }
 
 const timeout = setTimeout(() => { console.error('Timeout', { calls, started, ended }); process.exit(1) }, 12000)
