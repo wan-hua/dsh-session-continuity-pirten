@@ -13,6 +13,8 @@ const text = text => [{ type: 'text', text }]
 const user = (id, value) => ({ id, source: { kind: 'user', rpcId: id }, role: 'user', content: text(value) })
 const failure = { status: 400, code: 'INVALID_REQUEST',
   message: 'This session has reached its limit of 17 turns. Start a new session to continue.' }
+const contextFailure = { code: 'PI_AI_ERROR',
+  message: 'pirten API error (400): {"code":"invalid_request_error","message":"This session is approaching the context limit of 250K. Start a new session to continue. Completed turns will still count toward your pass rate.","type":"invalid_request_error"}' }
 const model = { provider: 'offline', model: 'fixture' }
 const notices = agent => agent.events.filter(e => e.data?.source?.kind === 'session-handoff')
 const last = agent => notices(agent).at(-1)?.data.source
@@ -150,8 +152,8 @@ function fixture(name, config = {}) {
     },
   }
   function manual(agent = root) { return command.handler({ agent, rawInput: 'continue inventory', signal }) }
-  function limit(agent = root) {
-    return handlers.get('agent/request-finish')[0]({ agent, turn: 1, step: 2, reason: { kind: 'error', failure }, signal },
+  function limit(agent = root, error = failure) {
+    return handlers.get('agent/request-finish')[0]({ agent, turn: 1, step: 2, reason: { kind: 'error', failure: error }, signal },
       () => { state.retry++; return { kind: 'retry' } })
   }
   async function start() {
@@ -221,16 +223,23 @@ try {
       assert.match(prompts[0].content[0].text, /Verified worker outcome/)
     })
   }
-  await check('worker-progress', async ({ root, ctx, state, limit, emit, view }) => {
+  await check('worker-progress', async ({ root, ctx, state, limit, emit, view, prompts }) => {
     const waiters = Promise.withResolvers()
     let settled = false
     ctx.subagents = {
       listDescendants: () => settled ? [] : [{ kind: 'child', id: 'one', label: 'Verifier', activity: 'running' }],
       waitForTreeWork: () => settled ? false : waiters.promise,
     }
-    await limit()
-    root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: failure } })
+    root.cancel = () => assert.fail('do not cancel the failed request')
+    root.session.append('turn/start', { turn: 1 })
+    root.session.append('user/message', user('task', 'Check inventory'))
+    await limit(root, contextFailure)
+    assert.equal(state.retry, 0)
+    root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: contextFailure } })
     await wait(() => view(root).workerWait?.workers.length === 1, root)
+    assert.equal(last(root).record.limit.contextLimit, '250K')
+    assert.equal(view(root).workerWait.contextLimit, '250K')
+    assert.equal(view(root).workerWait.limit, null)
     const worker = { id: 'one', parentSessionId: root.id }
     emit('subagent/end', { ...worker, stopReason: 'aborted' })
     await wait(() => view(root).workerWait.workers[0].status === 'aborted', root)
@@ -243,6 +252,11 @@ try {
     waiters.resolve(true)
     await wait(() => phase(root) === 'succeeded', root)
     assert.equal(view(root).workerWait, null)
+    assert.equal(state.creates, 1)
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0].content[0].text, /failed turn.*Check inventory/)
+    assert.match(prompts[0].content[0].text, /context limit/i)
+    assert.doesNotMatch(prompts[0].content[0].text, /turn limit|250K turns/i)
   })
   await check('queued', async ({ root, state, archived, manual, view }) => {
     await manual()
@@ -378,7 +392,8 @@ try {
     await check(name, async ({ root, state, limit, manual }) => {
       if (name === 'child') root.session.header.origin = 'subagent'
       await limit()
-      assert.equal(state.retry, 1)
+      await limit(root, contextFailure)
+      assert.equal(state.retry, 2)
       assert.equal(state.creates, 0)
       if (name === 'manual-only') {
         await manual()

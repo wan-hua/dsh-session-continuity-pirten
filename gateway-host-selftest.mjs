@@ -71,7 +71,9 @@ globalThis.fetch = async (url, init) => {
   if (body.prompt_cache_key != null) assert.equal(body.prompt_cache_key, id)
   if (rejected) {
     s.failedAt ??= performance.now()
-    const message = 'This session has reached its limit of ' + s.limit + ' turns. Start a new session to continue. Completed turns are unaffected.'
+    const message = s.mode === 'context'
+      ? 'This session is approaching the context limit of 250K. Start a new session to continue. Completed turns will still count toward your pass rate.'
+      : 'This session has reached its limit of ' + s.limit + ' turns. Start a new session to continue. Completed turns are unaffected.'
     return Response.json({ code: 'invalid_request_error', type: 'invalid_request_error', message }, { status: 400 })
   }
   if (old) return stream({ type: 'function_call', call_id: 'call_count', id: 'fc_count', name: 'count_stock', arguments: '{}' })
@@ -247,7 +249,7 @@ try {
     await check('identity', true)
     await check('invalid-args', true)
   } else {
-    for (const mode of ['identity', 'history', 'both']) await check(mode)
+    for (const mode of ['identity', 'history', 'both', 'context']) await check(mode)
     await check('identity', true)
     await check('account', true)
     await check('pinned', true)

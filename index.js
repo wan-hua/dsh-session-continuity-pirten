@@ -697,9 +697,10 @@ function buildContinuationPrompt(options) {
   if (!args.remaining.length) missing.push(labels.remaining)
   if (!args.decisions.length) missing.push(labels.decisions)
   if (options.hard) {
+    const context = options.hard.contextLimit
     lines.push(en
-      ? 'The old session reached its turn limit. Follow the verified user inputs, current task state and final worker reports. No additional model summary was requested. Verify gaps before acting.'
-      : '原会话已达轮次上限。依据已核实的用户输入、任务状态和子代理最终报告继续。未向旧模型请求额外总结，缺证时先核实。')
+      ? `The old session ${context ? `approached its context limit of ${context}` : 'reached its turn limit'}. Follow the verified user inputs, current task state and final worker reports. No additional model summary was requested. Verify gaps before acting.`
+      : `原会话${context ? `已接近上下文上限 ${context}` : '已达轮次上限'}。依据已核实的用户输入、任务状态和子代理最终报告继续。未向旧模型请求额外总结，缺证时先核实。`)
   } else if (missing.length) {
     lines.push(en
       ? `Incomplete handoff (missing: ${missing.join(', ')}). Recover necessary context before acting. If still unclear, ask the user rather than guessing.`
@@ -1640,6 +1641,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           workerWait: state.handoffRecord?.stage === 'waiting-workers' ? {
             since: state.handoffRecord.triggeredAt, updatedAt: state.handoffRecord.updatedAt,
             limit: state.handoffRecord.limit.turns ?? null,
+            contextLimit: state.handoffRecord.limit.contextLimit ?? null,
             workers: state.handoffRecord.workers.map(({ id, label, status }) => ({ label: label || id, status })),
           } : null,
           handoffConfirmation: state.handoffRecord?.confirmation ?? null,
@@ -2025,13 +2027,14 @@ export async function apply(ctx, rawConfig) {
             !Number.isSafeInteger(turn) || !Number.isSafeInteger(step) || !sessionEnabled(config, session)) return next()
         if (starting(session) && reason?.failure?.code === 'REQUEST_HEADERS' &&
             reason.failure.message?.includes('Handoff route still bound to source Session')) return
-        const turns = sessionLimit(reason)
-        if (!turns) return next()
+        const limit = sessionLimit(reason)
+        if (!limit) return next()
         if (starting(session)) return
         if (!config.autoHandoff) return next()
         const batch = claims.get(session)
-        exhausted.set(session, { agent, turn, step, turns, from: session.seq, triggeredAt: Date.now(),
-          claims: batch?.turn === turn ? batch.messages : [], reason: 'Session limit (' + turns + ' turns)' })
+        exhausted.set(session, { agent, turn, step, ...limit, from: session.seq, triggeredAt: Date.now(),
+          claims: batch?.turn === turn ? batch.messages : [],
+          reason: limit.contextLimit ? `Approaching context limit (${limit.contextLimit})` : `Session limit (${limit.turns} turns)` })
       }, { prepend: true }))
       install('handoff settled failure', () => ctx.on('session/event', (session, event) => {
         if (event.type !== 'turn/end') return
@@ -2176,6 +2179,7 @@ export async function apply(ctx, rawConfig) {
       const prior = getPressureState(session)?.handoffRecord
       const waiting = prior?.stage === 'waiting-workers' ? prior : undefined
       const limit = waiting ? { ...waiting.limit } : exhausted.get(session) ?? exec.limit
+      const hard = limit?.turns || limit?.contextLimit ? limit : undefined
       const timing = { triggeredAt: waiting?.triggeredAt ?? limit?.triggeredAt ?? Date.now() }
       if (waiting) args = waiting.args
       if (isChildSession(session)) return handoffChild(agent, args, exec, limit)
@@ -2214,10 +2218,10 @@ export async function apply(ctx, rawConfig) {
         const service = serviceOf(ctx, 'subagents')
         const workers = new Map((waiting?.workers ?? []).map(row => [row.id, row]))
         for (const id of workers.keys()) join.running.add(id)
-        const { turn, step, turns, reason } = limit
+        const { turn, step, turns, contextLimit, reason } = limit
         const base = waiting ?? {
           stage: 'waiting-workers', source: session.id, workspace: workspaceId(ctx, session.id), cwd: currentDirectory(),
-          automatic, args, triggeredAt: timing.triggeredAt, limit: { from: join.from, turn, step, turns, reason },
+          automatic, args, triggeredAt: timing.triggeredAt, limit: { from: join.from, turn, step, turns, contextLimit, reason },
           claims: (limit.claims ?? []).filter(m => m.id).map(m => ({
             id: m.id, hash: digest(JSON.stringify([m.source.rpcId, m.content])),
           })),
@@ -2270,7 +2274,7 @@ export async function apply(ctx, rawConfig) {
             if (detached) await new Promise(resolve => setImmediate(resolve))
             if (exec.signal?.aborted) return pending
             guard()
-            if (!prior && !limit?.turns && !exhausted.has(session)) agent.cancel({ kind: 'hook', reason: 'session_handoff' }, { keepInbox: true })
+            if (!prior && !hard && !exhausted.has(session)) agent.cancel({ kind: 'hook', reason: 'session_handoff' }, { keepInbox: true })
             await agent.whenIdle()
             guard()
           }
@@ -2310,7 +2314,7 @@ export async function apply(ctx, rawConfig) {
           const resume = record?.stage === 'waiting-workers' ? undefined : record
           const sourceSeq = record?.sourceEndExclusive ?? session.seq
           const result = await performHandoff({ ctx, config, agent, args, exec: detached ? { signal } : exec,
-            getPressureState, join, successors, resume, timing, hard: limit?.turns ? limit : undefined, automatic, guard, save })
+            getPressureState, join, successors, resume, timing, hard, automatic, guard, save })
           if (live || durable) {
             guard()
             notify(session, 'succeeded', result.message, result.newSessionId, result.confirmed ?? record)

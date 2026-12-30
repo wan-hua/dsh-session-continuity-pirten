@@ -31,8 +31,11 @@ export function sessionLimit(reason) {
   if (failure.code && !['INVALID_REQUEST', 'invalid_request_error', 'PI_AI_ERROR'].includes(failure.code)) return
   if (body?.code && body.code !== 'invalid_request_error' && body.code !== 'INVALID_REQUEST') return
   if (typeof message !== 'string') return
-  const match = /^This session has reached its limit of ([1-9]\d*) turns?[.!]\s+Start a new session to continue[.!](?:\s+Completed turns are unaffected\.)?$/i.exec(message.trim())
-  if (match && Number.isSafeInteger(Number(match[1]))) return Number(match[1])
+  message = message.trim()
+  const turns = /^This session has reached its limit of ([1-9]\d*) turns?[.!]\s+Start a new session to continue[.!](?:\s+Completed turns are unaffected\.)?$/i.exec(message)
+  if (turns && Number.isSafeInteger(Number(turns[1]))) return { turns: Number(turns[1]) }
+  const context = /^This session is approaching the context limit of ([1-9]\d*)K[.!]\s+Start a new session to continue[.!](?:\s+Completed turns will still count toward your pass rate\.)?$/i.exec(message)
+  if (context && Number.isSafeInteger(Number(context[1]))) return { contextLimit: context[1] + 'K' }
 }
 
 export function validReply(data) {

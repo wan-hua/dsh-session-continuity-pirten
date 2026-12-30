@@ -5,14 +5,23 @@ import { observeStart } from './delivery.js'
 const message = 'This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected.'
 const body = JSON.stringify({ type: 'invalid_request_error', code: 'invalid_request_error', message })
 const match = (props = {}, kind = 'error') => sessionLimit({ kind, failure: { message, code: 'INVALID_REQUEST', ...props } })
-assert.equal(match({ status: 400 }), 100)
-assert.equal(match({ message: 'open API error (400): ' + body }), 100)
-assert.equal(match({ message: body.replace('100', '37') }), 37)
-assert.equal(match({ message: '400 ' + message.replace('100', '321') }), 321)
-assert.equal(match({ code: 'invalid_request_error' }), 100)
-assert.equal(match({ message: JSON.stringify({ error: JSON.parse(body) }) }), 100)
+assert.deepEqual(match({ status: 400 }), { turns: 100 })
+assert.deepEqual(match({ message: 'open API error (400): ' + body }), { turns: 100 })
+assert.deepEqual(match({ message: body.replace('100', '37') }), { turns: 37 })
+assert.deepEqual(match({ message: '400 ' + message.replace('100', '321') }), { turns: 321 })
+assert.deepEqual(match({ code: 'invalid_request_error' }), { turns: 100 })
+assert.deepEqual(match({ message: JSON.stringify({ error: JSON.parse(body) }) }), { turns: 100 })
+const context = 'This session is approaching the context limit of 250K. Start a new session to continue.'
+const pirten = 'pirten API error (400): ' + JSON.stringify({ code: 'invalid_request_error',
+  message: context + ' Completed turns will still count toward your pass rate.', type: 'invalid_request_error' })
+assert.deepEqual(match({ message: pirten, code: 'PI_AI_ERROR' }), { contextLimit: '250K' })
+assert.deepEqual(match({ message: context.replace('250K', '128K'), status: 400 }), { contextLimit: '128K' })
 const negatives = [
   {}, { message: '400 invalid_request_error' }, { message: 'open API error (429): ' + body },
+  { message: pirten, status: 429 }, { message: pirten, code: 'QUOTA_EXCEEDED' },
+  { message: pirten.replace('250K', '0K') }, { message: pirten.replace('Start a new session', 'Retry') },
+  { message: pirten.replace('pass rate.', 'pass rate. Switch accounts.') },
+  { message: 'This session is approaching the context limit of 250K.', status: 400 },
   { message: message.replace('100', '0'), status: 400 },
   { message: message.replace('100', '1.5'), status: 400 },
   { message: message.replace('session', 'project'), status: 400 },
