@@ -164,6 +164,20 @@ function fixture(name, config = {}) {
   return { ctx, view, root, state, settings, agents, tools, archived, prompts, emit, start, manual, limit, reply, stop: () => dispose() }
 }
 
+function startInventory({ session }) {
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
+  session.append('user/message', user('task', 'Report inventory'))
+}
+
+function truncated(agent, end = 'max-tokens', partial = 'Inventory subtotal: 123') {
+  const { seq } = agent.session.append('assistant/message', { turn: 1, step: 1,
+    stream: [{ chunk: { type: 'finish', reason: { kind: 'max-tokens' } } }],
+    message: { content: [{ type: 'reasoning', text: 'private reasoning' }, ...text(partial)] } })
+  agent.session.append('turn/end', { turn: 1, reason: { kind: end } })
+  return seq
+}
+
 async function check(name, test, config) {
   const f = fixture(name, config)
   try {
@@ -388,12 +402,53 @@ try {
     assert.deepEqual(root.inbox.nextTurn, [pending])
     assert.deepEqual(archived, [])
   }, { turnsThreshold: 1 })
+  for (const mode of ['output-limit', 'queued']) {
+    await check(mode, async ({ root, state, prompts, archived, tools }) => {
+      startInventory(root)
+      const partial = 'Inventory subtotal: 123' + 'x'.repeat(4500) + 'MIDDLE' + 'y'.repeat(2000) + 'next item:'
+      const seq = truncated(root, 'max-tokens', partial)
+      if (mode === 'queued') {
+        await wait(() => last(root)?.record?.stage === 'queued', root)
+        truncated(state.target)
+        await wait(() => phase(root) === 'failed', root)
+        assert.deepEqual(archived, [])
+        assert.deepEqual(notices(state.target), [], 'an unconfirmed target cannot hand off again')
+      } else {
+        await wait(() => phase(root) === 'succeeded', root)
+        const read = offset => tools.get('session_handoff_read').execute({ sessionId: root.id, seq, offset },
+          { agent: state.target, signal }).then(JSON.parse)
+        const first = await read(0)
+        assert.equal(first.truncated, true)
+        assert.equal(first.text + (await read(first.nextOffset)).text, partial)
+      }
+      assert.equal(state.creates, 1)
+      assert.equal(prompts.length, 1)
+      const prompt = prompts[0].content[0].text
+      assert.match(prompt, /output token limit/i)
+      assert.ok(prompt.includes(root.id + '#' + seq + ' truncated reply'))
+      assert.match(prompt, /Inventory subtotal: 123.*next item:/)
+      assert.doesNotMatch(prompt, /private reasoning|MIDDLE/)
+    })
+  }
+  for (const mode of ['completed', 'aborted', 'fill']) {
+    await check(mode, async ({ root }) => {
+      startInventory(root)
+      if (mode === 'fill') root.session.append('user/message', { source: { kind: 'session-fill' } })
+      truncated(root, mode === 'fill' ? 'max-tokens' : mode)
+      await delay(10)
+      assert.deepEqual(notices(root), [], mode)
+    })
+  }
   for (const name of ['disabled', 'manual-only', 'child']) {
     await check(name, async ({ root, state, limit, manual }) => {
       if (name === 'child') root.session.header.origin = 'subagent'
+      startInventory(root)
       await limit()
       await limit(root, contextFailure)
       assert.equal(state.retry, 2)
+      truncated(root)
+      await delay(10)
+      assert.deepEqual(notices(root), [])
       assert.equal(state.creates, 0)
       if (name === 'manual-only') {
         await manual()

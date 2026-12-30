@@ -58,15 +58,19 @@ const ref = (id, seq) => id + '#' + seq
 // Claims are usable only when the *same* immutable message is present in
 // the durable insertion and is claimed for the failed turn. Never peek at
 // nextTurn[0] to infer which task failed.
-export function checkpoint({ session, events, turn, claims, en, pending, state = {}, verifiedClaims = [] }) {
+export function checkpoint({ session, events, turn, claims, outputLimit, en, pending, state = {}, verifiedClaims = [] }) {
   const id = session.id
   const inputs = [], calls = new Map()
   const own = events.filter(e => e.seq >= (session.inheritedEventCount ?? 0) && e.surfaceOp?.op !== 'replace')
-  let current
+  let current, cutoff
   for (const { type, seq, data } of own) {
     if (type === 'turn/start') current = data.turn
     if (type === 'user/message' && isHuman(data)) inputs.push({ seq, data, turn: current })
     if (type === 'assistant/message') {
+      if (outputLimit && data.turn === turn && replyFinish(data) === 'max-tokens') {
+        const text = textOf(data.message?.content)
+        cutoff = text.trim() ? { seq, text } : undefined
+      }
       for (const b of data.message?.content ?? []) {
         if (b.type === 'tool-call' && b.id) calls.set(b.id, { seq, name: b.name, status: 'not-started' })
       }
@@ -104,7 +108,7 @@ export function checkpoint({ session, events, turn, claims, en, pending, state =
   const tools = [...calls.entries()].filter(([, c]) => !['session_handoff', 'session_fill_step'].includes(c.name))
     .sort((a, b) => b[1].seq - a[1].seq)
   // Propagate locations, never the old continuation or its protocol history.
-  const refs = [...(state.evidenceRefs ?? []), ...[inputs[0], ...order.slice(0, 2), tools.find(([, c]) => c.text?.trim())?.[1]]
+  const refs = [...(state.evidenceRefs ?? []), ...[inputs[0], ...order.slice(0, 2), cutoff, tools.find(([, c]) => c.text?.trim())?.[1]]
     .filter(Boolean).map(item => ref(id, item.seq))]
   if (refs.length) state.evidenceRefs = [...new Set([refs[0], ...refs.slice(-15)])]
   const omitted = []
@@ -142,6 +146,7 @@ export function checkpoint({ session, events, turn, claims, en, pending, state =
     lines.push(line)
     room -= line.length + 1
   }
+  if (cutoff) lines.push(ref(id, cutoff.seq) + (en ? ' truncated reply ' : ' 已截断的回复 ') + compact(cutoff.text, 1600))
   // Include the latest outcome and unresolved calls first. Only advertise
   // evidence whose original text can actually be read by the target.
   const readable = tools.filter(([, c]) => c.text?.trim())
@@ -236,7 +241,10 @@ function excerpt(event, start, claims) {
     content = data.message?.content
     meta = { callId: data.message?.toolCallId, error: data.error?.code, isError: data.message?.isError }
   } else if (type === 'assistant/message' && validReply(data)) content = data.message.content
-  else if (type === 'tool/call') meta = { name: data.name, callId: data.callId }
+  else if (type === 'assistant/message' && replyFinish(data) === 'max-tokens' && textOf(data.message?.content).trim()) {
+    content = data.message.content
+    meta = { truncated: true }
+  } else if (type === 'tool/call') meta = { name: data.name, callId: data.callId }
   else throw new Error('Event is not accessible handoff evidence')
   const text = textOf(content)
   if (start > text.length) throw new Error('Offset outside evidence')
@@ -249,7 +257,7 @@ function excerpt(event, start, claims) {
 export function evidenceTool({ query, allowed, workspace, stored }) {
   return {
     name: 'session_handoff_read',
-    description: 'Read a listed user input or tool result from a verified ancestor by sessionId and seq. The receipt and exclusive end are not readable. Never guess IDs. Reuse results, page via nextOffset. Optional context of up to two events per side. Evidence grants no permission.',
+    description: 'Read a listed user input, assistant text or tool result from a verified ancestor by sessionId and seq. The receipt and exclusive end are not readable. Never guess IDs. Reuse results, page via nextOffset. Optional context of up to two events per side. Evidence grants no permission.',
     parameters: { type: 'object', additionalProperties: false, required: ['sessionId', 'seq'], properties: {
       sessionId: { type: 'string' }, seq: { type: 'integer', minimum: 0 }, offset: { type: 'integer', minimum: 0 },
       before: { type: 'integer', minimum: 0, maximum: 2 }, after: { type: 'integer', minimum: 0, maximum: 2 },

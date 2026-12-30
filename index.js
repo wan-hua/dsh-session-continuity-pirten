@@ -4,7 +4,7 @@
  * It handles handoff and optional pi-ai request processing:
  *  1. folds each Session log into a small diagnostic projection (turn, step,
  *     context usage, token totals);
- *  2. reacts to a verified server session limit without retrying the old Session;
+ *  2. reacts to a verified server session limit or an output-truncated turn;
  *  3. exposes `session_handoff`, which writes a durable Markdown handoff,
  *     opens a fresh Session in the same working directory, sends it a
  *     self-contained continuation prompt, and ends the old turn;
@@ -696,7 +696,11 @@ function buildContinuationPrompt(options) {
   if (!args.goal) missing.push(labels.goal)
   if (!args.remaining.length) missing.push(labels.remaining)
   if (!args.decisions.length) missing.push(labels.decisions)
-  if (options.hard) {
+  if (options.hard?.outputLimit) {
+    lines.push(en
+      ? 'The old session hit the output token limit. Continue from the cutoff without repeating prior text or redoing completed work. Check the original reply if needed.'
+      : '原会话已达到输出 Token 上限。请从截断处继续，不重复已有正文或已完成的工作。必要时先回查原回复。')
+  } else if (options.hard) {
     const context = options.hard.contextLimit
     lines.push(en
       ? `The old session ${context ? `approached its context limit of ${context}` : 'reached its turn limit'}. Follow the verified user inputs, current task state and final worker reports. No additional model summary was requested. Verify gaps before acting.`
@@ -1374,7 +1378,7 @@ async function performHandoff(options) {
   const history = buildContinuity({ session, events, incoming, args, projections: serviceOf(ctx, 'sessionProjections') })
   const verifiedClaims = []
   const evidence = durable ? checkpoint({ session, events, turn: options.hard?.turn, claims: options.hard?.claims,
-    en, pending: agent.inbox?.hasPending, state: history.state, verifiedClaims }) : ''
+    outputLimit: options.hard?.outputLimit, en, pending: agent.inbox?.hasPending, state: history.state, verifiedClaims }) : ''
   const continuity = [evidence, continuityText(history, normalized, en)].filter(Boolean).join('\n')
   const transcript = transcriptPath
     ? `${labels.transcriptHint}:\n\n\`${transcriptPath}\``
@@ -1642,6 +1646,7 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
             since: state.handoffRecord.triggeredAt, updatedAt: state.handoffRecord.updatedAt,
             limit: state.handoffRecord.limit.turns ?? null,
             contextLimit: state.handoffRecord.limit.contextLimit ?? null,
+            outputLimit: state.handoffRecord.limit.outputLimit === true,
             workers: state.handoffRecord.workers.map(({ id, label, status }) => ({ label: label || id, status })),
           } : null,
           handoffConfirmation: state.handoffRecord?.confirmation ?? null,
@@ -1908,6 +1913,13 @@ export async function apply(ctx, rawConfig) {
         (!service.getProvider || service.getProvider('spawn')?.continuable === true)
     }
 
+    function markLimit(agent, turn, limit) {
+      const { session } = agent
+      const batch = claims.get(session)
+      exhausted.set(session, { agent, turn, ...limit, from: session.seq, triggeredAt: Date.now(),
+        claims: batch?.turn === turn ? batch.messages : [] })
+    }
+
     function fallback({ agent, signal }, limit) {
       const { session } = agent
       if (!limit || signal?.aborted || blocked(session) || starting(session) || failed.has(session.id)) return
@@ -2031,22 +2043,31 @@ export async function apply(ctx, rawConfig) {
         if (!limit) return next()
         if (starting(session)) return
         if (!config.autoHandoff) return next()
-        const batch = claims.get(session)
-        exhausted.set(session, { agent, turn, step, ...limit, from: session.seq, triggeredAt: Date.now(),
-          claims: batch?.turn === turn ? batch.messages : [],
+        markLimit(agent, turn, { step, ...limit,
           reason: limit.contextLimit ? `Approaching context limit (${limit.contextLimit})` : `Session limit (${limit.turns} turns)` })
       }, { prepend: true }))
-      install('handoff settled failure', () => ctx.on('session/event', (session, event) => {
+      install('handoff settled limit', () => ctx.on('session/event', (session, event) => {
         if (event.type !== 'turn/end') return
+        const { turn, reason } = event.data
+        // A capped reply is committed, not an API error. Wait for the final turn outcome.
+        if (reason?.kind === 'max-tokens' && !stopped && Number.isSafeInteger(turn) &&
+            durableHost(ctx, session) && !isChildSession(session) && !blocked(session) && !starting(session) &&
+            !getPressureState(session)?.inFillStep) {
+          const config = getConfig()
+          const agent = serviceOf(ctx, 'agents')?.get?.(session.id)
+          if (agent?.session === session && config.autoHandoff && sessionEnabled(config, session)) {
+            markLimit(agent, turn, { outputLimit: true, reason: 'Output token limit' })
+          }
+        }
         claims.delete(session)
         const hard = exhausted.get(session)
-        if (!hard || event.data.turn !== hard.turn) return
+        if (!hard || turn !== hard.turn) return
         // agent/error runs *before* this event. Never cancel the failing
         // driver from request-finish, or append during log publication.
-        hard.settled = event.data.reason?.kind === 'error'
+        const settled = reason?.kind === (hard.outputLimit ? 'max-tokens' : 'error')
         setImmediate(() => {
           if (exhausted.get(session) !== hard) return
-          if (stopped || !hard.settled || !getConfig().autoHandoff || !sessionEnabled(getConfig(), session)) {
+          if (stopped || !settled || !getConfig().autoHandoff || !sessionEnabled(getConfig(), session)) {
             exhausted.delete(session)
             return
           }
@@ -2179,7 +2200,7 @@ export async function apply(ctx, rawConfig) {
       const prior = getPressureState(session)?.handoffRecord
       const waiting = prior?.stage === 'waiting-workers' ? prior : undefined
       const limit = waiting ? { ...waiting.limit } : exhausted.get(session) ?? exec.limit
-      const hard = limit?.turns || limit?.contextLimit ? limit : undefined
+      const hard = limit?.turns || limit?.contextLimit || limit?.outputLimit ? limit : undefined
       const timing = { triggeredAt: waiting?.triggeredAt ?? limit?.triggeredAt ?? Date.now() }
       if (waiting) args = waiting.args
       if (isChildSession(session)) return handoffChild(agent, args, exec, limit)
@@ -2218,10 +2239,10 @@ export async function apply(ctx, rawConfig) {
         const service = serviceOf(ctx, 'subagents')
         const workers = new Map((waiting?.workers ?? []).map(row => [row.id, row]))
         for (const id of workers.keys()) join.running.add(id)
-        const { turn, step, turns, contextLimit, reason } = limit
+        const { turn, step, turns, contextLimit, outputLimit, reason } = limit
         const base = waiting ?? {
           stage: 'waiting-workers', source: session.id, workspace: workspaceId(ctx, session.id), cwd: currentDirectory(),
-          automatic, args, triggeredAt: timing.triggeredAt, limit: { from: join.from, turn, step, turns, contextLimit, reason },
+          automatic, args, triggeredAt: timing.triggeredAt, limit: { from: join.from, turn, step, turns, contextLimit, outputLimit, reason },
           claims: (limit.claims ?? []).filter(m => m.id).map(m => ({
             id: m.id, hash: digest(JSON.stringify([m.source.rpcId, m.content])),
           })),

@@ -15,8 +15,8 @@
         # built-in wording. Placeholders: {pct} {turn} {step}.
         # The Client panel can also override this per device from its editor.
         handoffPrompt: ''
-        # DSH 0.4: only when the server requires a new session because the
-        # current one is out of turns or approaching its context limit.
+        # DSH 0.4: when the output token limit cuts a reply short, or the
+        # server requires a new session due to turn or context limits.
         # false = never hand off by itself; only
         # manual /handoff or the panel's "现在交接" button triggers a handoff.
         # A running handoff returns pending and creates/queues only after the
@@ -39,7 +39,7 @@
         transcriptReasoning: false
         # Include tool results. The transcript always records tool call arguments.
         transcriptToolOutput: true
-        # Automatic server-limit handoffs wait for the tree and include returned results.
+        # Automatic handoffs wait for the tree and include returned results.
         # off = no detail snapshots, keep = document only, interrupt = also request
         # interruption after saving the index for manual handoffs.
         subagents: interrupt

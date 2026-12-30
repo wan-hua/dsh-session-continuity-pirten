@@ -28,6 +28,7 @@ const cwd = await mkdtemp(join(tmp, 'handoff-gateway-'))
 const load = createRequire(join(home, 'package.json'))
 const task = 'Verify inventory. Do not publish. Return checked total + 1.'
 const proof = 'checked total = 36'
+const partial = 'Inventory verified. The final figure is'
 const answer = 'Verified total plus one is 37.'
 const origin = 'https://handoff.invalid'
 const ptc = process.argv.includes('--ptc')
@@ -37,6 +38,7 @@ let scenario
 
 function stream(item) {
   const output = item.type === 'function_call' ? { ...item, arguments: '' } : { ...item, content: [] }
+  const status = item.status ?? 'completed'
   const pieces = [
     { type: 'response.created', response: { id: 'response_fixture' } },
     { type: 'response.output_item.added', output_index: 0, item: output },
@@ -45,7 +47,8 @@ function stream(item) {
       { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: item.content[0].text },
     ] : []),
     { type: 'response.output_item.done', output_index: 0, item },
-    { type: 'response.completed', response: { id: 'response_fixture', status: 'completed', output: [item],
+    { type: 'response.' + status, response: { id: 'response_fixture', status, output: [item],
+      ...(status === 'incomplete' && { incomplete_details: { reason: 'max_output_tokens' } }),
       usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
   ]
   return new Response(pieces.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
@@ -63,14 +66,17 @@ globalThis.fetch = async (url, init) => {
   const count = s.requests.filter(r => r.old === old).length
   const byId = s.mode !== 'history' && old && (count >= 1 || s.first)
   const byHistory = !ptc && s.mode !== 'identity' && history
-  const rejected = byId || byHistory || s.mode === 'account'
+  const truncated = s.mode === 'output' && old && count === 1
+  const rejected = !truncated && (byId || byHistory || s.mode === 'account')
   if (ptc) s.schemas.push(body.tools.find(t => t.name === 'run_code')?.parameters)
   s.requests.push({ old, items: body.input.length, history, status: rejected ? 400 : 200 })
   if (s.requests.length > 4) throw new Error('Unexpected extra request')
   assert.equal(id, old ? s.source : s.target?.id)
   if (body.prompt_cache_key != null) assert.equal(body.prompt_cache_key, id)
+  if (truncated || rejected) s.failedAt ??= performance.now()
+  if (truncated) return stream({ type: 'message', id: 'msg_partial', role: 'assistant', status: 'incomplete',
+    content: [{ type: 'output_text', text: partial, annotations: [] }] })
   if (rejected) {
-    s.failedAt ??= performance.now()
     const message = s.mode === 'context'
       ? 'This session is approaching the context limit of 250K. Start a new session to continue. Completed turns will still count toward your pass rate.'
       : 'This session has reached its limit of ' + s.limit + ' turns. Start a new session to continue. Completed turns are unaffected.'
@@ -81,6 +87,7 @@ globalThis.fetch = async (url, init) => {
   if (count === 0) assert.ok(!body.previous_response_id && !history && !body.input.some(row => row.role === 'assistant'))
   assert.ok(!('turn' in body) && !('step' in body))
   assert.ok(input.includes(task))
+  if (s.mode === 'output') assert.ok(input.includes(partial))
   const invalid = s.mode === 'invalid-args'
   assert.equal(input.includes(proof), !invalid && (!s.first || count > 0))
   if (ptc && (count === 0 || count === 2)) {
@@ -184,6 +191,8 @@ async function check(mode, first = false) {
   for (let i = 0; i < 500 && !s.notice && !s.retry; i++) await delay(10)
   await root.whenIdle()
   assert.equal(s.retry, undefined)
+  const log = await root.session.readEvents()
+  if (mode === 'output') assert.equal(log.find(e => e.type === 'turn/end')?.data.reason.kind, 'max-tokens')
   assert.ok(s.notice, 'no handoff, requests ' + JSON.stringify(s.requests))
   const failed = mode === 'account' || mode === 'pinned' || mode === 'invalid-args'
   assert.equal(s.notice.source.status, failed ? 'failed' : 'succeeded', s.notice.content[0].text)
@@ -219,7 +228,6 @@ async function check(mode, first = false) {
   const archived = () => ctx.get('workspaceRegistry').archivedSessionIds.includes(root.id)
   for (let i = 0; i < 50 && !failed && !archived(); i++) await delay(10)
   assert.equal(archived(), !failed)
-  const log = await root.session.readEvents()
   const steps = log.filter(e => e.type === 'step/start')
   if (mode === 'account' || mode === 'history') {
     // Drop the live handle and force DSH to replay the persisted target.
@@ -249,7 +257,7 @@ try {
     await check('identity', true)
     await check('invalid-args', true)
   } else {
-    for (const mode of ['identity', 'history', 'both', 'context']) await check(mode)
+    for (const mode of ['identity', 'history', 'both', 'context', 'output']) await check(mode)
     await check('identity', true)
     await check('account', true)
     await check('pinned', true)

@@ -1,7 +1,7 @@
 {
   "name": "dsh-handoff-session",
   "version": "0.12.0",
-  "description": "Automatic session handoff for DeepSeek Harness when the server requires a new session because turns are exhausted or the context limit is near. Migrate unfinished work, pick or inherit the next model and agent preset, use /handoff, view read-only usage diagnostics, and export searchable transcripts.",
+  "description": "DeepSeek Harness automatically hands off unfinished work when the output token limit cuts a reply short or the server requires a new session due to turn or context limits. Pick or inherit the next model and agent preset, use /handoff, view read-only usage diagnostics, and export searchable transcripts.",
   "type": "module",
   "license": "MIT",
   "keywords": [

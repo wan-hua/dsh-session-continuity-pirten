@@ -174,7 +174,7 @@ assert.equal(collapsedBar.props.children.props.className, 'dsh-handoff-icon')
 assert.equal(collapsedBar.props.children.props['aria-hidden'], 'true')
 assert.doesNotMatch(collapsedText, /strokeDasharray|dsh-handoff-ring/)
 assert.match(collapsedBar.props.title, /会话交接/)
-assert.match(collapsedBar.props.title, /等待服务端上限提示.*62%/)
+assert.match(collapsedBar.props.title, /自动交接已开启.*62%/)
 assert.equal(collapsedBar.props['data-status'], 'server')
 for (const [change, status] of [
   [{ autoHandoff: false }, 'manual'], [{ fillScope: 'subagent' }, 'manual'],
@@ -337,8 +337,9 @@ stateQueue.push(true)
 const high = render({ useProjection: () => ({ ...view, turn: 400, step: 5000, ratio: 0.99, tokenCount: 300000,
   outputTokens: 80000, level: 'required', metrics: [{ id: 'steps', enabled: true, value: 5000, threshold: 1 }] }) })
 assert.equal(findBar(high).props['data-status'], 'server')
-assert.ok(findByText(high, '等待服务端上限提示'))
-assert.match(JSON.stringify(high), /轮次用尽或上下文接近上限.*要求新开会话/)
+assert.ok(findByText(high, '自动交接已开启'))
+assert.match(JSON.stringify(high), /本轮因输出 Token 达到上限而结束.*轮次用尽或上下文接近上限.*要求新开会话/)
+assert.doesNotMatch(JSON.stringify(high), /输出 Token 已达上限/)
 for (const value of ['400', '5000', '99%', '300000', '80000']) assert.ok(findByText(high, value), value)
 assert.doesNotMatch(JSON.stringify(high), /必须交接|会话压力|交接阈值|dsh-handoff-track|strokeDasharray/)
 assert.equal(findPrimary(high).props.disabled, false)
@@ -381,7 +382,7 @@ let customDraft
 stateQueue.push(true, false, '', '')
 const customExpanded = render({ inputActions: { setDraft: (value) => { customDraft = value }, submit() {} } })
 findPrimary(customExpanded).props.onClick()
-if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 等待服务端上限提示，上下文 62%，第 21 轮第 520 步')) {
+if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 自动交接已开启，上下文 62%，第 21 轮第 520 步')) {
   throw new Error(`custom prompt was not used: ${String(customDraft)}`)
 }
 store.delete(PROMPT_KEY)
@@ -457,7 +458,12 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
     limit: null, contextLimit: '250K', since: Date.now(), workers: [{ label: 'Verifier', status: 'running' }],
   } }))
   assert.match(contextWait, /上游上下文上限 250K.*已等待/)
-  assert.doesNotMatch(contextWait, /上游轮次上限/)
+  assert.doesNotMatch(contextWait, /上游轮次上限|输出 Token 已达上限/)
+  const outputWait = JSON.stringify(progress({ handoffPending: true, handoffStage: 'waiting-workers', workerWait: {
+    limit: null, outputLimit: true, since: Date.now(), workers: [{ label: 'Verifier', status: 'running' }],
+  } }))
+  assert.match(outputWait, /输出 Token 已达上限 · 已等待/)
+  assert.doesNotMatch(outputWait, /上游轮次上限|上游上下文上限/)
   assert.match(JSON.stringify(progress({ handoffPending: true, handoffStage: 'model-started' })), /模型已启动，等待有效结果/)
   assert.match(JSON.stringify(progress({ handoffSucceeded: true, handoffConfirmation: 'tool' })), /已恢复工作，工具执行成功/)
   assert.match(JSON.stringify(progress({ handoffSucceeded: true, handoffConfirmation: 'text' })), /已收到新会话的文本答复/)
