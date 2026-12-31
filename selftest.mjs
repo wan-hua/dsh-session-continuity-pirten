@@ -384,7 +384,7 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.outputTokens, 200)
-assert.equal(projection.stateVersion, 18)
+assert.equal(projection.stateVersion, 19)
 {
   const message = (s, usage) => projection.apply(s, { type: 'assistant/message', data: { usage } })
   for (const usage of [undefined, { totalTokens: 90000 }, { outputTokens: -1 }, { outputTokens: Infinity }]) {

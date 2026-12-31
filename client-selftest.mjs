@@ -304,6 +304,12 @@ assert.deepEqual(sessionSnapshot.value.disabledSessionIds, [])
     sessionSnapshot = { ...sessionSnapshot, value: { disabledSessionIds: ['session-a'] } }
     for (const callback of pending) callback()
     assert.deepEqual(opened, ['session-b-next'])
+    pending.length = 0
+    render({ sessionId: 'session-c', useProjection: () => ({ ...view, handoffSucceeded: true, newSessionId: 'c-next' }) })
+    assert.equal(pending.length, 1)
+    sessionSnapshot = { ...sessionSnapshot, value: { disabledSessionIds: [], autoOpenNewSession: false } }
+    pending[0]()
+    assert.deepEqual(opened, ['session-b-next'], 'turning off automatic navigation must cancel a pending switch')
   } finally {
     React.useEffect = originalEffect
     globalThis.setTimeout = originalTimeout
@@ -445,13 +451,43 @@ function findByText(node, text) {
 // Handoff already completed.
 const succeeded = render({ useProjection: () => ({ ...view, handoffSucceeded: true }) })
 if (!JSON.stringify(succeeded).includes('dsh-handoff-root')) throw new Error('succeeded render failed')
-for (const [status, link, label] of [
-  [{ handoffFailed: true }, { previousSessionId: 'old' }, /打开原会话.*old/],
-  [{ handoffFailed: true }, { newSessionId: 'new' }, /打开新会话.*new/],
-  [{ handoffPending: true }, { newSessionId: 'new' }, /打开新会话.*new/],
+for (const [status, link, label, retry] of [
+  [{ handoffFailed: true }, { previousSessionId: 'old' }, '打开原会话', false],
+  [{ handoffFailed: true, startupFailed: true }, { previousSessionId: 'old' }, '打开原会话', false],
+  [{ handoffFailed: true }, { newSessionId: 'new' }, '打开新会话', true],
+  [{ handoffPending: true }, { newSessionId: 'new' }, '打开新会话', false],
+  [{ handoffSucceeded: true }, { newSessionId: 'new' }, '打开新会话', false],
+  [{ handoffSucceeded: true, background: { status: 'blocked' } }, { newSessionId: 'new' }, '打开新会话', true],
 ]) {
-  const linked = render({ useProjection: () => ({ ...view, ...link, ...status }) })
-  assert.match(findBar(linked).props.title, label)
+  const opened = []
+  ctx.uiWorkspace = { openSession: id => opened.push(id) }
+  const props = { useProjection: () => ({ ...view, ...link, ...status }) }
+  const bar = findBar(render(props))
+  const id = link.newSessionId ?? link.previousSessionId
+  assert.match(bar.props.title, new RegExp(`${label}.*${id}`))
+  updates.length = 0
+  bar.props.onClick()
+  assert.deepEqual(updates, [true], 'the status button must still open the panel when a link exists')
+  stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
+  const panel = render(props)
+  assert.equal(!!findByText(panel, '重试交接'), retry)
+  if (retry) {
+    await expectCommand(panel, '/handoff')
+    stateQueue.push(true)
+    const guarded = render({ ...props, useInput: () => false })
+    assert.equal(findPrimary(guarded).props.disabled, true)
+    assert.equal(findByText(guarded, label).props.disabled, undefined)
+  }
+  findByText(panel, label).props.onClick()
+  assert.deepEqual(opened, [id])
+  delete ctx.uiWorkspace
+}
+
+// A second-hop failure before the new target is available belongs to this source.
+for (const state of [{ handoffStage: 'reserved' }, { startupFailed: false }]) {
+  stateQueue.push(true)
+  const secondFailure = render({ useProjection: () => ({ ...view, handoffFailed: true, previousSessionId: 'old', ...state }) })
+  await expectCommand(secondFailure, '/handoff')
 }
 
 // No projection yet.
@@ -510,7 +546,8 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   let saved = { status: 'ready', value: { sessionFillEnabled: true, sessionFillThreshold: 5, sessionFillSubagents: false } }
   ctx.configForms = { get: () => ({ getSnapshot: () => saved }) }
   assert.ok(findByText(progress({ fillEnabled: false, fillScope: 'subagent' }), '会话填充 1 / 5'), 'legacy false must not disable subagent filling')
-  saved = { status: 'ready', value: { sessionFillEnabled: false } }
+  saved = { status: 'ready', value: { sessionFillEnabled: false, autoHandoff: false } }
+  assert.equal(findBar(progress()).props['data-status'], 'manual')
   assert.doesNotMatch(JSON.stringify(progress()), /会话填充/)
   saved = { status: 'loading' }
   assert.ok(findByText(progress(), '会话填充 1 / 20'))

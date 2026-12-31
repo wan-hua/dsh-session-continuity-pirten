@@ -34,8 +34,12 @@ export function observeStart(state, event) {
   }
   // PTC dispatches carry a root call ID, but not necessarily a turn number.
   if (type === 'tool/ptc-dispatch' && state.calls?.includes(data.rootCallId)) {
-    const ok = data.isError === false && !data.error && isWork(data.name)
-    return { ...state, nested: { ...state.nested, [data.rootCallId]: ok || state.nested?.[data.rootCallId] === true } }
+    const prior = state.nested[data.rootCallId]
+    const ok = data.isError === false && !data.error
+    // A successful evidence-only program is neither work nor a failed attempt.
+    const outcome = prior === 'work' || (ok && isWork(data.name)) ? 'work'
+      : prior !== 'failed' && ok && data.name === 'session_handoff_read' ? 'evidence' : 'failed'
+    return { ...state, nested: { ...state.nested, [data.rootCallId]: outcome } }
   }
   if (state.turn == null || data?.turn !== state.turn) return state
   if (type === 'assistant/message' && state.admitted) {
@@ -43,19 +47,23 @@ export function observeStart(state, event) {
     // Even malformed arguments rule out a text-only task, but never prove execution.
     if (!validReply(data)) return calls.length ? { ...state, attemptedWork: true } : state
     const firstReplyAt = state.firstReplyAt ?? event.time ?? null
-    const reply = { ...state, modelStarted: true, firstReplyAt }
+    const attemptedWork = !!(state.attemptedWork || state.calls?.length)
+    const reply = { ...state, modelStarted: true, firstReplyAt, attemptedWork }
     if (isNaturalStop(data)) {
-      if (state.attemptedWork) return { ...reply, failure: 'no successful tool result before closing reply' }
+      if (attemptedWork) return { ...reply, failure: 'no successful tool result before closing reply' }
       return { ...reply, started: true, confirmation: 'text' }
     }
     // A narration accompanying a tool request is not an executed action.
-    return { ...reply, calls, attemptedWork: state.attemptedWork || calls.length > 0, step: data.step ?? null, nested: {} }
+    return { ...reply, calls, step: data.step ?? null, nested: {} }
   }
   if (type === 'tool/result' && state.calls?.length && (data.step ?? null) === state.step) {
     const id = data.message?.toolCallId ?? data.message?.source?.callId ?? data.callId
     if (!state.calls.includes(id)) return state
     const remaining = state.calls.filter(other => other !== id)
-    if (data.error || data.message?.isError !== false || state.nested[id] === false) return { ...state, calls: remaining }
+    if (data.error || data.message?.isError !== false || state.nested[id] === 'failed') {
+      return { ...state, calls: remaining, attemptedWork: true }
+    }
+    if (state.nested[id] === 'evidence') return { ...state, calls: remaining }
     return { ...state, started: true, confirmation: 'tool', firstSuccessfulToolAt: event.time ?? null }
   }
   if (type === 'turn/end') {
@@ -335,11 +343,16 @@ export async function deliver({ ctx, session, record, payload, controller, query
     if (copied !== payload.timelineCopied) throw new Error('Timeline state changed')
     await flush(sessions, target.session)
     await save({ ...record, stage: 'prepared' })
-    await verifyRoute(target, true)
     log = await targetLog(target, record)
+  }
+  // A sleeping, unclaimed receipt needs the same checks as a new prompt before waking it.
+  if (receipt?.turn == null) {
     const tail = await session.readEvents(record.sourceEndExclusive)
-    if (changedSource(tail, record)) throw new Error('Source changed after the snapshot. Check later input and task state.')
-    assertBlank(target, log)
+    await verifyRoute(target, true)
+    if (record.sourceEndExclusive + tail.length !== session.seq || changedSource(tail, record)) {
+      throw new Error('Source changed after the snapshot. Check later input and task state.')
+    }
+    if (!receipt) assertBlank(target, log)
   }
   guard()
   const watch = watchStart(ctx, target, record, signal, log)

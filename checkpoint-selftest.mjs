@@ -22,6 +22,8 @@ assert.deepEqual(match({ message: pirten, code: 'PI_AI_ERROR' }), { contextLimit
 assert.deepEqual(match({ message: context.replace('250K', '128K'), status: 400 }), { contextLimit: '128K' })
 const negatives = [
   {}, { message: '400 invalid_request_error' }, { message: 'open API error (429): ' + body },
+  { message: JSON.stringify({ status: 429, error: JSON.parse(body) }) },
+  { message: JSON.stringify({ statusCode: 503, error: JSON.parse(body) }), status: 400 },
   { message: pirten, status: 429 }, { message: pirten, code: 'QUOTA_EXCEEDED' },
   { message: pirten.replace('250K', '0K') }, { message: pirten.replace('Start a new session', 'Retry') },
   { message: pirten.replace('pass rate.', 'pass rate. Switch accounts.') },
@@ -110,6 +112,20 @@ const reply = { type: 'assistant/message', data: { turn: 1, message: { content: 
 const started = events => events.reduce(observeStart, undefined)?.started === true
 assert.ok(started([...opened, reply]))
 assert.ok(!started(opened))
+{
+  const call = name => ({ type: 'assistant/message', data: { turn: 1, message: { content: [
+    { type: 'tool-call', id: 'read', name, arguments: '{}' },
+  ] } } })
+  const nested = (name, isError) => ({ type: 'tool/ptc-dispatch', data: { rootCallId: 'read', name, isError } })
+  const result = { type: 'tool/result', data: { turn: 1, message: { toolCallId: 'read', isError: false } } }
+  const evidence = nested('session_handoff_read', false)
+  assert.ok(started([...opened, call('session_handoff_read'), result, reply]))
+  assert.ok(!started([...opened, call('run_code'), evidence, result]))
+  assert.ok(started([...opened, call('run_code'), evidence, result, reply]), 'a text answer after an evidence read must work in PTC too')
+  for (const failed of [[evidence, nested('check', true)], [nested('check', true), evidence]]) {
+    assert.ok(!started([...opened, call('run_code'), ...failed, result, reply]))
+  }
+}
 assert.ok(!started([...opened, { ...reply, type: 'assistant/attempt' }]))
 for (const args of ['{', '{}']) {
   const call = { type: 'tool-call', id: 'c', name: 'read', arguments: args }

@@ -54,7 +54,8 @@ function fixture(name, config = {}) {
       },
     }
     const agent = { session, id, events, status: 'idle', inbox: { nextStep: [], nextTurn: [],
-      get hasPending() { return this.nextTurn.length > 0 } }, cancel() {}, async whenIdle() {},
+      get hasPending() { return this.nextTurn.length > 0 || this.nextStep.length > 0 },
+      remove(id) { this.nextStep = this.nextStep.filter(m => m.id !== id) } }, cancel() {}, async whenIdle() {},
       model: { current: () => model, select() {} } }
     agents.set(id, agent)
     return agent
@@ -304,6 +305,8 @@ try {
     await wait(() => phase(root) !== 'pending', root)
     assert.equal(phase(root), 'failed', 'text after rejected work is not a pure-text handoff')
     assert.equal(view(state.target).handoffFailed, true)
+    assert.equal(view(state.target).startupFailed, true)
+    assert.equal(view(root).startupFailed, false)
     assert.deepEqual(archived, [])
   })
   await check('queued', async ({ root, state, ctx, manual, start, stop, reply }) => {
@@ -525,6 +528,33 @@ try {
       }
     })
   }
+  for (const change of ['cwd', 'workspace', 'model', 'source']) {
+    await check('asleep', async ({ root, state, manual, start, stop, archived, prompts }) => {
+      await manual()
+      await wait(() => last(root)?.record?.stage === 'queued', root)
+      stop()
+      const target = state.target
+      if (change === 'cwd') target.session.header.cwd = tmp
+      if (change === 'workspace') state.moved = target.id
+      if (change === 'model') target.model.current = () => ({ ...model, model: 'other' })
+      if (change === 'source') root.session.append('user/message', user('late', 'Pause the task'))
+      await start()
+      await wait(() => phase(root) !== 'pending', root)
+      assert.equal(phase(root), 'failed', `must not wake a changed ${change}`)
+      assert.equal(target.inbox.nextTurn.length, 1)
+      assert.equal(prompts.length, 1)
+      assert.deepEqual(archived, [])
+      if (change !== 'source') {
+        target.session.header.cwd = cwd
+        state.moved = undefined
+        target.model.current = () => model
+        await manual(root, '')
+        await wait(() => phase(root) === 'succeeded', root)
+        assert.equal(target.inbox.nextTurn.length, 0)
+        assert.equal(prompts.length, 1, 'wake the original receipt without resubmitting it')
+      }
+    })
+  }
   for (const name of ['lost-create', 'lost-prompt', 'stop-create', 'stop-prompt', 'queued', 'asleep', 'no-admission']) {
     await check(name, async ({ root, state, manual, start, stop, archived, prompts, reply }) => {
       await manual()
@@ -557,6 +587,29 @@ try {
       await wait(() => phase(root) === 'succeeded' && archived.length === 1, root)
       assert.equal(state.creates, 1)
       assert.equal(prompts.length, 1)
+    })
+  }
+  for (const status of ['pending', 'consumed', 'claimed', 'removed']) {
+    await check('upstream-' + status, async ({ root, manual, prompts, archived, emit, limit }) => {
+      const report = { id: 'report', role: 'user', content: text('Parser: verified 42 records'),
+        source: { kind: 'session-handoff-result', source: 'original', requestId: 'handoff-1', key: 'bg-handoff-1' } }
+      root.session.append('agent/inbox/spliced', { inserted: [report] })
+      if (status === 'pending') root.inbox.nextStep.push(report)
+      if (status === 'consumed') root.session.append('user/message', report)
+      if (status === 'claimed') {
+        root.session.append('turn/start', { turn: 1 })
+        emit('agent/inbox/claimed', { agent: root, turn: 1, message: report })
+        await limit()
+        root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: failure } })
+      } else await manual()
+      await wait(() => phase(root) === 'succeeded', root)
+      const prompt = prompts[0].content[0].text
+      assert.equal(prompt.split('Parser: verified 42 records').length, status === 'removed' ? 1 : 2, 'carry only received results, once')
+      assert.doesNotMatch(prompt, /(?:initial input|verified claim|failed turn).*Parser/)
+      if (status === 'pending') {
+        assert.deepEqual(root.inbox.nextStep, [report])
+        assert.deepEqual(archived, [])
+      }
     })
   }
   await check('chain', async ({ root, state, manual, prompts, tools, settings }) => {

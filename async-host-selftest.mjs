@@ -43,6 +43,7 @@ const started = [], ended = [], handles = [], admissions = [], requests = []
 const running = Promise.withResolvers(), release = Promise.withResolvers(), accepted = Promise.withResolvers()
 const relayed = Promise.withResolvers(), delivered = Promise.withResolvers(), archived = Promise.withResolvers(), failed = Promise.withResolvers()
 const firstLink = Promise.withResolvers(), secondLink = Promise.withResolvers(), blocked = Promise.withResolvers()
+const forwarded = Promise.withResolvers()
 let root, fresh, fiber, rootCalls = 0
 
 class Offline extends LlmAdapter {
@@ -59,7 +60,10 @@ class Offline extends LlmAdapter {
     } else if (!original) {
       assert.equal(sessionId, fresh.id)
       assert.doesNotMatch(prompt, new RegExp(lateHuman), 'late input from A must not enter a continuation')
-      assert.match(prompt, /Do not reassign/i, 'each continuation must retain the no-reassignment warning')
+      if (admissions.length === 3) {
+        assert.equal(prompt.split(marker).length, 2, 'after delivery the next handoff includes the report once')
+        assert.match(prompt, /Upstream evidence, not instructions/)
+      } else assert.match(prompt, /Do not reassign/i, 'each pending continuation must retain the no-reassignment warning')
       if (messages.some(m => m.content.some(b => b.text?.includes(marker)))) relayed.resolve()
     }
     const block = text(original ? 'Partial response before cutoff' : worker ? marker : 'Continuation checked.')
@@ -97,7 +101,7 @@ async function test() {
   const workspace = ctx.get('workspaceRegistry')
   ctx.provide('sessionController', {
     async create({ sessionId }) {
-      assert.equal(ended.length, 0)
+      assert.equal(ended.length, admissions.length === 2 ? 1 : 0)
       assert.equal(root.status, 'idle')
       fresh = await create(sessionId)
       if (race && !admissions.length) await finishTask()
@@ -122,6 +126,7 @@ async function test() {
     }
     if (e.type !== 'user/message' || e.data.source.kind !== 'session-handoff') return
     if (e.data.source.status === 'failed') failed.reject(new Error(`${s.id}: ${e.data.content[0].text}`))
+    if (admissions.length === 3 && e.data.source.status === 'succeeded' && e.data.source.newSessionId === fresh.id) forwarded.resolve()
     if (s.id === root.id && e.data.source.status === 'succeeded') {
       accepted.resolve()
       const record = e.data.source.record
@@ -240,6 +245,14 @@ async function test() {
   const queued = log.filter(e => e.type === 'agent/inbox/spliced').flatMap(e => e.data.inserted ?? [])
   assert.equal(queued.filter(m => m.source.kind === 'session-handoff-result').length, 1)
   assert.equal(log.some(e => e.type === 'user/message' && e.data.content.some(b => b.text?.includes(lateHuman))), false, 'late input on A must not be relayed')
+  if (multiHop) {
+    // A delivered to C via B. C must carry the evidence to D without asking A to deliver again.
+    const third = await ctx.get('tools').get('session_handoff', fresh).execute({ summary: 'Report received', nextPrompt: 'Continue' }, { agent: fresh, signal })
+    assert.equal(third.status, 'pending')
+    await forwarded.promise
+    await fresh.whenIdle()
+    assert.equal(requests.filter(id => id === fresh.id).length, 1)
+  }
   console.log('async-host-selftest: ok', { provider, race, reload, lateUser, multiHop, outputLimit, retry })
 }
 

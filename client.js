@@ -605,7 +605,10 @@ window.__ModuleLoader__.load({
         if (typeof api?.openSession !== 'function') return undefined
         const key = `${String(sessionId)}:${id}`
         if (autoOpenedSessions.has(key)) return undefined
-        const skip = () => autoOpenedSessions.has(key) || form?.getSnapshot?.()?.value?.disabledSessionIds?.includes?.(String(sessionId))
+        const skip = () => {
+          const current = form?.getSnapshot?.()?.value
+          return autoOpenedSessions.has(key) || current?.autoOpenNewSession === false || current?.disabledSessionIds?.includes?.(String(sessionId))
+        }
         // Do not add the key until the navigation actually fires: a re-render
         // during these 350 ms must not burn the one-shot guard.
         // Deliberately no cleanup — the navigation is still wanted if the strip
@@ -635,7 +638,7 @@ window.__ModuleLoader__.load({
         if (open) toggleRef.current?.focus?.()
       }, [open])
 
-      const automatic = view?.autoHandoff === true && view.fillScope === 'main'
+      const automatic = view?.fillScope === 'main' && (saved?.autoHandoff ?? view.autoHandoff) === true
       const child = view?.fillScope === 'subagent'
       const failed = view?.handoffFailed === true && !view.handoffPending && !view.handoffSucceeded
       const ratio = Number(view?.ratio) || 0
@@ -656,13 +659,17 @@ window.__ModuleLoader__.load({
       const accent = waiting || !sessionEnabled ? 'var(--dsw-alias-label-tertiary)'
         : succeeded ? 'var(--dsw-alias-state-success-primary)' : failed ? 'var(--dsw-alias-state-error-primary)'
         : pending ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)'
-      const linkedId = view?.newSessionId || (failed && view?.previousSessionId)
+      // Only a failed incoming continuation must be retried in its previous session.
+      const failedStartup = failed && (view.startupFailed ?? (!view.newSessionId && !view.handoffStage && !!view.previousSessionId))
+      const linkedId = view?.newSessionId || (failedStartup && view.previousSessionId)
       const canOpen = sessionEnabled && (succeeded || failed || pending) && typeof linkedId === 'string' && linkedId !== ''
+      const retry = (failed && !failedStartup) || (succeeded && view.background?.status === 'blocked')
+      const openOnly = canOpen && !retry
       const session = getSessions()?.binding?.(sessionId)?.session
       const commandReady = !child && typeof session?.command === 'function'
       const inputWarning = child ? undefined : inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
         : !commandReady ? t('unavailable') : undefined
-      const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !succeeded && !pending
+      const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !pending && (idle || retry)
       const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
       const workerWait = pending && view?.workerWait
       const upstream = sourceIds(view, sessionId)
@@ -698,7 +705,7 @@ window.__ModuleLoader__.load({
       async function requestHandoff() {
         if (!canRequestHandoff) return
         let line = '/handoff'
-        if (!failed) {
+        if (!retry) {
           const validPreset = !preset || (!/\s/.test(preset) && presets.some(row => row.id === preset && !row.broken))
           const validModel = !model || (/^[^/\s]+\/\S+$/.test(model) && models.some(row => row.id === model))
           if (!validPreset || !validModel) {
@@ -790,13 +797,14 @@ window.__ModuleLoader__.load({
                   h('select', { className: 'dsh-handoff-mode-select', value: model, onChange: e => setModel(e.target.value) },
                     h('option', { value: '' }, t('modelInherit')),
                     ...models.map(row => h('option', { key: row.id, value: row.id }, `${row.providerName ?? row.provider} · ${row.name ?? row.model}`))))),
+              canOpen && retry && h('button', { type: 'button', className: 'dsh-handoff-button', onClick: openNewSession }, openLabel),
               h('button', {
                 type: 'button', className: 'dsh-handoff-button dsh-handoff-button-primary',
-                onClick: canOpen ? openNewSession : requestHandoff,
-                disabled: !canOpen && !canRequestHandoff, title: canOpen ? undefined : inputWarning,
-              }, canOpen ? openLabel : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : t('now'))),
-            !canOpen && inputWarning && h('p', { role: 'status' }, inputWarning),
-            !canOpen && commandError && h('p', { role: 'alert' }, t(commandError)),
+                onClick: openOnly ? openNewSession : requestHandoff,
+                disabled: !openOnly && !canRequestHandoff, title: openOnly ? undefined : inputWarning,
+              }, openOnly ? openLabel : pending ? t('handoff') : retry ? t('retry') : succeeded ? t('done') : t('now'))),
+            !openOnly && inputWarning && h('p', { role: 'status' }, inputWarning),
+            !openOnly && commandError && h('p', { role: 'alert' }, t(commandError)),
           ),
         h(
           'button',
@@ -810,7 +818,7 @@ window.__ModuleLoader__.load({
             'aria-label': triggerLabel,
             title: canOpen ? triggerLabel + ' · ' + linkedId : triggerLabel,
             style: { color: accent },
-            onClick: canOpen ? openNewSession : () => setOpen(!open),
+            onClick: () => setOpen(!open),
           },
           h('svg', {
             className: 'dsh-handoff-icon', width: 16, height: 16, viewBox: '0 0 24 24',

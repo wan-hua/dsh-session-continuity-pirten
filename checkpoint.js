@@ -13,15 +13,16 @@ export function sessionLimit(reason) {
   let message = failure.message.trim()
   const prefix = /^(?:(?:[\w.-]+ )?API error \((\d{3})\)|(?:HTTP(?:\/[\d.]+)?\s+)?(\d{3})\b(?: Bad Request)?)\s*:?\s*/i.exec(message)
   if (prefix) message = message.slice(prefix[0].length)
-  let body
+  let envelope, body
   if (message.startsWith('{')) {
     try {
-      const parsed = JSON.parse(message)
-      body = parsed.error ?? parsed
+      envelope = JSON.parse(message)
+      body = envelope.error ?? envelope
       message = body.message
     } catch { return }
   }
-  const statuses = [failure.status, failure.statusCode, prefix?.[1] ?? prefix?.[2], body?.status, body?.statusCode]
+  const statuses = [failure.status, failure.statusCode, prefix?.[1] ?? prefix?.[2],
+    envelope?.status, envelope?.statusCode, body?.status, body?.statusCode]
     .filter(s => s != null)
   if (statuses.some(s => s !== 400 && s !== '400')) return
   const error = body ?? failure
