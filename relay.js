@@ -43,8 +43,8 @@ function matches(message, source, text) {
     message.content?.length === 1 && message.content[0].type === 'text' && message.content[0].text === text
 }
 
-function marker(events, source, text) {
-  let id, consumed = false
+function marker(events, source, text, id) {
+  let consumed = false
   for (const event of events) {
     const input = event.type === 'user/message'
     const messages = input ? [event.data] : event.type === 'agent/inbox/spliced' ? event.data.inserted : []
@@ -123,28 +123,27 @@ export async function relayReport({ ctx, record, text, key, signal, allowed, blo
     const target = accepted.agent.session
     await flush(sessions, target)
     guard()
-    if (!accepted.consumed) {
-      const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
-      if (pending.length !== 1 || pending[0].id !== accepted.id || !matches(pending[0], source, text) || unavailable()) {
-        throw new Error('Background result claim not verified')
-      }
-      if (agent.status === 'idle') agent.wake()
+    if (accepted.consumed) return { target: target.id, duplicate: true }
+    const pending = [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    if (pending.length !== 1 || pending[0].id !== accepted.id || !matches(pending[0], source, text) || unavailable()) {
+      throw new Error('Background result claim not verified')
     }
-    return { target: target.id, duplicate: true }
+    if (agent.status !== 'idle') return { target: target.id, duplicate: true }
+  } else {
+    if (typeof agent.inject !== 'function' || typeof agent.wake !== 'function') throw new Error('Background inbox unsupported')
+    if (agent.status === 'idle' && agent.inbox.hasPending) throw new Error('Background target has parked input')
   }
-  if (typeof agent.inject !== 'function' || typeof agent.wake !== 'function') throw new Error('Background inbox unsupported')
-  if (agent.status === 'idle' && agent.inbox.hasPending) throw new Error('Background target has parked input')
   snapshots.delete(session.id)
-  const id = randomUUID()
-  agent.inject({ id, role: 'user', source, content: [{ type: 'text', text }] })
+  const id = accepted?.id ?? randomUUID()
+  if (!accepted) agent.inject({ id, role: 'user', source, content: [{ type: 'text', text }] })
   agent.wake()
   await flush(sessions, session)
-  const result = marker(await session.readEvents(log.length), source, text)
+  const result = marker(await session.readEvents(log.length), source, text, accepted?.id)
   guard()
   // A removed inbox entry alone is not evidence that the target received the report.
   if (result?.id !== id || (!result.consumed && (unavailable() ||
       ![...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(m => m.id === id && matches(m, source, text))))) {
     throw new Error('Background result admission unconfirmed')
   }
-  return { target: session.id, duplicate: false }
+  return { target: session.id, duplicate: !!accepted }
 }

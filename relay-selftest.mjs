@@ -121,10 +121,14 @@ for (const [mutate, reason] of [
   assert.equal(b.log.filter(e => e.type === 'agent/inbox/spliced').length, 2, 'one continuation and one report')
 }
 
-{
+for (const retry of [false, true]) {
   const { send, b } = fixture()
+  if (retry) {
+    b.wake = () => { throw new Error('wake interrupted') }
+    await assert.rejects(send(), /wake interrupted/)
+  }
   b.wake = () => { b.inbox.nextStep.length = 0 }
-  await assert.rejects(send(), /admission unconfirmed/)
+  await assert.rejects(send(), /admission unconfirmed/, 'verify the receipt after every wake')
   await assert.rejects(send(), /claim not verified/)
   assert.equal(b.log.filter(e => e.type === 'agent/inbox/spliced').length, 2)
 }
