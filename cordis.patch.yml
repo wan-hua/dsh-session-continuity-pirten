@@ -11,10 +11,6 @@
         handoffDir: .dsh/handoffs
         # Language for the generated document and the new-session prompt.
         language: zh
-        # Wording of the "hand off now" request put into the composer. Empty =
-        # built-in wording. Placeholders: {pct} {turn} {step}.
-        # The Client panel can also override this per device from its editor.
-        handoffPrompt: ''
         # DSH 0.4: when the output token limit cuts a reply short, or the
         # server requires a new session due to turn or context limits.
         # false = never hand off by itself; only

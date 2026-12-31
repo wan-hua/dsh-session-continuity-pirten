@@ -36,14 +36,10 @@ const dryRun = flag('dry-run')
 const url = `https://github.com/${owner}/${repo}`
 const icon = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/assets/icon-180.png`
 
-// 描述必须与代码一致（维护者会逐条核对），所以这里直接沿用 package.json 的 description。
-// 仓库里带有 README 的英文摘要时，优先用它，避免两处描述漂移。
-const descriptionEn =
-  arg('description-en') ??
-  'Pressure-aware session handoff for DeepSeek Harness: writes a handoff doc before a long session degrades, then continues in a fresh session in the same workspace. Subagents are snapshotted, still-running ones are interrupted, and unfinished tasks are handed to fresh subagents; a session without subagents simply gets the normal handoff. The handoff request itself is editable from the panel. A status pip and its label shade from green to blue to amber to red as pressure rises.'
+const descriptionEn = arg('description-en') ?? pkg.description
 const descriptionZh =
   arg('description-zh') ??
-  '为 DeepSeek Harness 提供会话交接：长会话降智前自动写交接文档，并在同一工作目录开新会话继续；子智能体随交接迁移——仍在运行的先打断，未完成的任务写进续接提示交给新子智能体接手；没有子智能体时就是一次普通交接；「现在交接」的提示词可以在面板里直接改。输入框下方常驻压力提示，状态点与文字颜色随压力从绿 → 蓝 → 琥珀 → 红逐级变化。'
+  '单次回复因输出上限被截断，或服务端因轮次或上下文限制要求新开会话时，自动交接未完成的任务。也可手动执行 /handoff，选择或继承模型与模式，查看只读用量统计并导出可检索的会话转录。'
 
 // YAML 标量：含「: 」、以特殊字符开头、或含 # 时必须加引号（contributing.md 明写的前者）。
 function yamlScalar(value) {

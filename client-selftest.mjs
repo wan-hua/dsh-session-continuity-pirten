@@ -18,18 +18,6 @@ const source = readFileSync(join(here, 'client.js'), 'utf8')
 let loaded
 const stateQueue = []
 const updates = []
-const store = new Map()
-globalThis.localStorage = {
-  getItem(key) {
-    return store.has(key) ? store.get(key) : null
-  },
-  setItem(key, value) {
-    store.set(key, String(value))
-  },
-  removeItem(key) {
-    store.delete(key)
-  },
-}
 const documentStub = {
   addEventListener() {},
   removeEventListener() {},
@@ -190,7 +178,7 @@ assert.match(collapsedBar.props.title, /会话交接/)
 assert.match(collapsedBar.props.title, /自动交接已开启.*62%/)
 assert.equal(collapsedBar.props['data-status'], 'server')
 for (const [change, status] of [
-  [{ autoHandoff: false }, 'manual'], [{ fillScope: 'subagent' }, 'manual'],
+  [{ autoHandoff: false }, 'manual'], [{ fillScope: 'subagent' }, 'subagent'],
   [{ handoffPending: true }, 'pending'], [{ handoffSucceeded: true }, 'done'], [{ handoffFailed: true }, 'failed'],
 ]) {
   const panel = render({ useProjection: () => ({ ...view, ...change }) })
@@ -222,12 +210,13 @@ for (const value of ['上下文 Token 数', '162000', '累计输出 Token 数', 
   assert.ok(findByText(metrics, value), value)
 }
 assert.match(JSON.stringify(metrics), /不会触发交接/)
-assert.match(JSON.stringify(options), /下个会话模式.*下个会话模型.*续接指令/)
+assert.match(JSON.stringify(options), /下个会话模式.*下个会话模型/)
 for (const value of ['自动交接已开启', '"aria-label":"关闭"', '"role":"switch"', '当前设置不可写', '会话填充 1 / 20', '交接选项', '现在交接']) {
   assert.ok(compact.includes(value), value)
 }
 assert.match(compact, /启用本会话插件.*关闭.*脱敏/)
-assert.doesNotMatch(compact, /不会触发交接|本轮因输出 Token|上下文 Token 数|累计输出 Token 数|下个会话模式|下个会话模型|续接指令/)
+assert.doesNotMatch(compact, /不会触发交接|本轮因输出 Token|上下文 Token 数|累计输出 Token 数|下个会话模式|下个会话模型/)
+assert.doesNotMatch(JSON.stringify(dialog), /续接指令|交接提示词|编辑|textarea/)
 assert.doesNotMatch(JSON.stringify(dialog), /确认新会话启动|稍后|dsh-handoff-track|会话压力|必须交接|交接阈值/)
 
 function findPrimary(node) {
@@ -380,7 +369,12 @@ await expectCommand(manual, '/handoff')
 
 for (const [busy, fillScope] of [[true, 'main'], [false, 'subagent']]) {
   stateQueue.push(true, busy)
-  const action = findPrimary(render({ useProjection: () => ({ ...view, fillScope }) }))
+  const panel = render({ useProjection: () => ({ ...view, fillScope }) })
+  if (fillScope === 'subagent') {
+    assert.ok(findByText(panel, '请在主会话中执行 /handoff。'))
+    assert.doesNotMatch(JSON.stringify(panel), /仅手动交接|交接选项/)
+  }
+  const action = findPrimary(panel)
   assert.equal(action.props.disabled, true)
   await action.props.onClick()
   assert.equal(commands.length, 0)
@@ -414,8 +408,6 @@ for (const [preset, model] of [['retired', ''], ['', 'unknown/model']]) {
   assert.equal(commands.length, 0, 'stale choices must not silently fall back to inheritance')
 }
 
-const PROMPT_KEY = 'dsh-handoff-session.continuationPrompt'
-store.set(PROMPT_KEY, '自定义：等级 {level}，上下文 {pct}，第 {turn} 轮第 {step} 步')
 stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
 const failure = render({ useProjection: () => ({ ...view, handoffFailed: true }) })
 assert.ok(findByText(failure, '交接失败'))
@@ -423,32 +415,22 @@ assert.ok(findByText(failure, '重试交接'))
 assert.doesNotMatch(JSON.stringify(failure), /交接选项/)
 await expectCommand(failure, '/handoff')
 
-stateQueue.push(true)
-await expectCommand(render({ inputActions: undefined }), '/handoff -- 自定义：等级 自动交接已开启，上下文 62%，第 21 轮第 520 步')
-store.set(PROMPT_KEY, 'deepseek/notes.md\n--preset=literal')
-stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
-await expectCommand(render({}), '/handoff --preset=ptc deepseek/deepseek-chat -- deepseek/notes.md\n--preset=literal')
-store.delete(PROMPT_KEY)
-
-// Old templates may ask the source model to hand off. Only prefill the editor.
-const legacyKey = 'dsh-handoff-session.handoffPrompt'
-for (const local of ['请调用 session_handoff', '']) {
-  if (local) store.set(legacyKey, local)
-  const handoffPrompt = 'CFG {pct} / {turn}'
-  stateQueue.push(true)
-  const legacy = render({ useProjection: () => ({ ...view, handoffPrompt }) })
-  await expectCommand(legacy, '/handoff')
-  updates.length = 0
-  findByText(legacy, '编辑').props.onClick()
-  assert.ok(updates.includes(local || handoffPrompt))
-  store.delete(legacyKey)
+// Neither a legacy projection nor a saved template may add text to the command.
+globalThis.localStorage = { getItem: () => 'legacy instruction' }
+for (const [preset, model, line] of [
+  ['', '', '/handoff'],
+  ['ptc', '', '/handoff --preset=ptc'],
+  ['', 'deepseek/deepseek-chat', '/handoff deepseek/deepseek-chat'],
+]) {
+  stateQueue.push(true, false, preset, model)
+  const panel = render({ inputActions: undefined, useProjection: () => ({
+    ...view, handoffPrompt: 'legacy template', presets: preset ? view.presets : [], models: model ? view.models : [],
+  }) })
+  assert.equal(JSON.stringify(panel).includes('交接选项'), !!(preset || model))
+  await expectCommand(panel, line)
 }
+delete globalThis.localStorage
 
-// The editor renders a textarea, and Save writes the wording to this device.
-stateQueue.push(true, false, '', '', true, '保存我 {level}')
-const editingRender = render({})
-const editingText = JSON.stringify(editingRender)
-if (!editingText.includes('dsh-handoff-prompt-input')) throw new Error('prompt editor missing textarea')
 function findByText(node, text) {
   if (node === null || typeof node !== 'object') return undefined
   if (node.props?.children === text) return node
@@ -459,13 +441,6 @@ function findByText(node, text) {
   }
   return undefined
 }
-const saveButton = findByText(editingRender, '保存')
-if (saveButton === undefined) throw new Error('prompt editor missing save button')
-saveButton.props.onClick()
-if (store.get(PROMPT_KEY) !== '保存我 {level}') {
-  throw new Error(`saved prompt was not stored: ${String(store.get(PROMPT_KEY))}`)
-}
-store.delete(PROMPT_KEY)
 
 // Handoff already completed.
 const succeeded = render({ useProjection: () => ({ ...view, handoffSucceeded: true }) })
@@ -551,11 +526,11 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
   assert.match(patch, /^        sessionFillEnabled: false$/m)
   assert.match(patch, /^        sessionFillThreshold: 20$/m)
-  assert.doesNotMatch(patch, /^        sessionFillSubagents:/m)
+  assert.doesNotMatch(patch, /^        (?:sessionFillSubagents|handoffPrompt):/m)
   assert.match(patch, /^        contentRedactionEnabled: false$/m)
   let snapshot = { status: 'ready', revision: 7, writable: true,
     value: { handoffDir: '.dsh/handoffs', autoHandoff: true, autoOpenNewSession: true, autoArchiveOldSession: true,
-      turnsEnabled: true, turnsThreshold: 30, stepsEnabled: true, stepsThreshold: 900,
+      handoffPrompt: 'legacy template', turnsEnabled: true, turnsThreshold: 30, stepsEnabled: true, stepsThreshold: 900,
       contextEnabled: true, contextThreshold: 0.85, contextTokensThreshold: 160000, coldCacheBoost: 0.5 } }
   let page
   const writes = []

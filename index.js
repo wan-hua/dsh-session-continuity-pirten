@@ -10,9 +10,7 @@
  *     self-contained continuation prompt, and ends the old turn;
  *  4. optionally fills short sessions after text replies and redacts outgoing text.
  *
- * The Host half also wires the projection to the Client half (`client.js`), a
- * status strip in the composer dock that explains the current pressure and
- * sends a handoff request without the user copying any prompt.
+ * The composer panel displays the projection and runs /handoff directly.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -43,10 +41,6 @@ const DEFAULTS = Object.freeze({
   contentRedactionEnabled: false,
   handoffDir: '.dsh/handoffs',
   language: 'zh',
-  // Empty = use the localized built-in wording in the Client half. A non-empty
-  // template is what the "hand off now" button puts into the composer; the
-  // Client may override it per browser from its own editor.
-  handoffPrompt: '',
   // Manual requests remain available when automatic server-limit handoff is off.
   autoHandoff: true,
   autoOpenNewSession: true,
@@ -62,9 +56,6 @@ const DEFAULTS = Object.freeze({
 })
 
 const SUBAGENT_MODES = new Set(['off', 'keep', 'interrupt'])
-
-/** Upper bound for a custom handoff instruction, in characters. */
-const HANDOFF_PROMPT_MAX = 4000
 
 /** Older Hosts without the optional schema peer or volatile fields still pass plain patch values. */
 async function loadConfigSchema() {
@@ -84,7 +75,6 @@ async function loadConfigSchema() {
     contentRedactionEnabled: Schema.boolean(),
     handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
     language: Schema.union(['zh', 'en']),
-    handoffPrompt: Schema.string().max(HANDOFF_PROMPT_MAX).role('textarea'),
     autoHandoff: Schema.boolean(),
     autoOpenNewSession: Schema.boolean(),
     autoArchiveOldSession: Schema.boolean(),
@@ -221,7 +211,6 @@ function normalizeConfig(raw) {
     contentRedactionEnabled: input.contentRedactionEnabled === true,
     handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
     language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
-    handoffPrompt: typeof input.handoffPrompt === 'string' ? input.handoffPrompt.trim().slice(0, HANDOFF_PROMPT_MAX) : DEFAULTS.handoffPrompt,
     autoHandoff: input.autoHandoff !== false,
     autoOpenNewSession: input.autoOpenNewSession !== false,
     autoArchiveOldSession: input.autoArchiveOldSession !== false,
@@ -1423,8 +1412,7 @@ async function performHandoff(options) {
     return dispatch(reservation, events)
   }
 
-  // Older hosts without a replayable Session log retain their legacy manual
-  // and pressure flows. Never infer a hard limit from their generic errors.
+  // Older hosts without a replayable Session log create the target directly.
   let created
   let presetDropped = false
   let attachNote
@@ -1652,7 +1640,6 @@ function registerProjection(ctx, getConfig, getPresets, getModels) {
           handoffSucceeded: state.handoffSucceeded,
           newSessionId: state.newSessionId ?? null,
           autoOpenNewSession: config.autoOpenNewSession,
-          handoffPrompt: config.handoffPrompt,
           presets: typeof getPresets === 'function' ? getPresets() : [],
           models: typeof getModels === 'function' ? getModels() : [],
         }

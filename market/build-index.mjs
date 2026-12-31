@@ -167,8 +167,8 @@ const plugin = {
   name,
   title: localizedText(opts['title-en'] ?? 'Session Handoff', opts['title-zh'] ?? '会话交接'),
   description: localizedText(
-    opts['description-en'] ?? 'Pressure-aware session handoff: writes a handoff doc before a long session degrades, then continues in a fresh session in the same workspace.',
-    opts['description-zh'] ?? '长会话开始降智前自动写交接文档，并在同一工作目录开新会话继续干活；输入框下方带压力提示与“下个会话模式”选择。',
+    opts['description-en'] ?? 'Continue unfinished work in a new session in the same workspace. Hand off automatically or run /handoff, choose or inherit the model and agent preset, and search the conversation transcript.',
+    opts['description-zh'] ?? '在同一工作目录的新会话中继续未完成的任务。支持自动交接或手动执行 /handoff，可选择或继承模型与模式，并检索会话转录。',
   ),
   ...(icon ? { icon } : {}),
   ...(homepage ? { homepage } : {}),

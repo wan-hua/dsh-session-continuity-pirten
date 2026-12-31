@@ -39,12 +39,12 @@ window.__ModuleLoader__.load({
         openHint: '确认新会话已开始续接后自动打开，包括使用 /handoff 时。',
         autoArchiveOldSession: '交接后自动归档旧会话',
         archiveHint: '新会话就绪后尝试归档。旧会话仍有待处理输入时不会归档。',
-        language: '交接文档与续接指令语言',
+        language: '交接文档与新会话引导语言',
         handoffDir: '交接目录',
         dirHint: '相对于会话工作目录，也可填写绝对路径。',
-        template: '续接指令模板',
-        templateHint: '仅在编辑时预填，在交接面板中确认并保存后才会使用。最多 4000 个字符。',
         manual: '仅手动交接',
+        subagent: '子代理会话',
+        subagentDesc: '请在主会话中执行 /handoff。',
         serverLimit: '自动交接已开启',
         serverLimitDesc: '本轮因输出 Token 达到上限而结束，或服务端因轮次用尽或上下文接近上限而要求新开会话时，自动交接。也可随时手动交接。',
         reserved: '已登记断点',
@@ -98,8 +98,9 @@ window.__ModuleLoader__.load({
         toolOutputHint: '关闭后，转录仍会记录工具调用参数。',
         transcriptReasoning: '包含推理内容',
         subagentGroup: '子智能体',
-        subagents: '交接时的处理方式',
-        off: '不记录',
+        subagents: '子代理快照',
+        subagentsHint: '普通手动交接按此设置处理。达限交接会等待在途任务结束，不请求打断。',
+        off: '不记录快照',
         keep: '只记录，不打断',
         interrupt: '记录并请求打断',
         subagentTakeover: '为详情中的未完成任务生成接手提示词',
@@ -130,7 +131,6 @@ window.__ModuleLoader__.load({
         modeDefault: '默认',
         model: '下个会话模型',
         modelInherit: '继承当前模型',
-        modelNone: '暂无可用模型',
         now: '现在交接',
         handoff: '交接中…',
         done: '已交接',
@@ -141,22 +141,12 @@ window.__ModuleLoader__.load({
         waiting: '正在等待旧会话停止和新会话启动。',
         openSource: '打开原会话',
         openNew: '打开新会话',
-        autoOpened: '已自动切换到新会话',
         noData: '等待会话数据…',
-        open: '查看',
         close: '关闭',
         aria: '会话交接状态',
         unavailable: '当前会话无法执行 /handoff 命令。',
         commandError: '无法确认 /handoff 是否已执行。请检查会话状态后再试。',
         invalidSelection: '所选模式或模型不可用，请重新选择。',
-        promptTitle: '续接指令',
-        promptEdit: '编辑',
-        promptCollapse: '收起',
-        promptHint: '保存后交给新会话执行，无需再要求交接。支持 {level}、{pct}、{turn}、{step}。留空不附加指令。',
-        promptSourceDefault: '不附加',
-        promptSourceCustom: '本机自定义',
-        promptSave: '保存',
-        promptReset: '恢复默认',
       },
       en: {
         behavior: 'Handoff behavior',
@@ -169,9 +159,9 @@ window.__ModuleLoader__.load({
         language: 'Document and continuation language',
         handoffDir: 'Handoff directory',
         dirHint: 'Relative to the session working directory, or an absolute path.',
-        template: 'Continuation template',
-        templateHint: 'Prefills the editor only. Review and save in the handoff panel to use it. Up to 4,000 characters.',
         manual: 'Manual handoff only',
+        subagent: 'Subagent session',
+        subagentDesc: 'Run /handoff in the main session.',
         serverLimit: 'Automatic handoff enabled',
         serverLimitDesc: 'Handoff starts when a turn ends at the output token limit or the server requires a new session because turns ran out or the context limit is near. You can also hand off manually at any time.',
         reserved: 'Checkpoint saved',
@@ -225,8 +215,9 @@ window.__ModuleLoader__.load({
         toolOutputHint: 'The transcript still records tool call arguments when this is off.',
         transcriptReasoning: 'Include reasoning',
         subagentGroup: 'Subagents',
-        subagents: 'At handoff',
-        off: 'Ignore',
+        subagents: 'Subagent snapshots',
+        subagentsHint: 'Manual handoffs follow this setting. Handoffs at a session limit wait for running tasks instead of interrupting them.',
+        off: 'No snapshots',
         keep: 'Record only',
         interrupt: 'Record and request interruption',
         subagentTakeover: 'Write resume instructions for unfinished tasks with details',
@@ -258,7 +249,6 @@ window.__ModuleLoader__.load({
         modeDefault: 'default',
         model: 'Next session model',
         modelInherit: 'Inherit current model',
-        modelNone: 'No models available',
         now: 'Hand off now',
         handoff: 'Handing off…',
         done: 'Handed off',
@@ -269,22 +259,12 @@ window.__ModuleLoader__.load({
         waiting: 'Waiting for the old session to stop and the continuation to start.',
         openSource: 'Open source session',
         openNew: 'Open new session',
-        autoOpened: 'Switched to the new session',
         noData: 'Waiting for session data…',
-        open: 'Details',
         close: 'Close',
         aria: 'Session handoff status',
         unavailable: 'The /handoff command is unavailable in this session.',
         commandError: 'Could not confirm /handoff execution. Check the session before retrying.',
         invalidSelection: 'The chosen mode or model is unavailable. Please select again.',
-        promptTitle: 'Continuation instruction',
-        promptEdit: 'Edit',
-        promptCollapse: 'Close',
-        promptHint: 'Saved instructions go to the new session. Do not request another handoff. Supports {level}, {pct}, {turn}, {step}. Leave blank for none.',
-        promptSourceDefault: 'None',
-        promptSourceCustom: 'Custom on this device',
-        promptSave: 'Save',
-        promptReset: 'Reset',
       },
     }
 
@@ -344,7 +324,7 @@ window.__ModuleLoader__.load({
       const select = (key, options) => h('select', {
         name: key, value: values[key], onChange: e => change(key, e.target.value),
       }, options.map(([value, label]) => h('option', { key: value, value }, label)))
-      const row = (key, control, hint, stacked = false) => h('label', { className: stacked ? 'hs-row hs-stack' : 'hs-row' },
+      const row = (key, control, hint) => h('label', { className: 'hs-row' },
         h('span', null, t(key), hint && h('small', null, t(hint))), control)
       const toggle = (key, hint) => {
         const checked = values[key]
@@ -364,9 +344,7 @@ window.__ModuleLoader__.load({
             toggle('autoArchiveOldSession', 'archiveHint'),
             row('language', select('language', [['zh', '中文'], ['en', 'English']])),
             row('handoffDir', h('input', { type: 'text', name: 'handoffDir', value: values.handoffDir, required: true,
-              onChange: e => change('handoffDir', e.target.value) }), 'dirHint'),
-            row('template', h('textarea', { name: 'handoffPrompt', rows: 3, maxLength: 4000, value: values.handoffPrompt,
-              placeholder: t('promptHint'), onChange: e => change('handoffPrompt', e.target.value) }), 'templateHint', true)),
+              onChange: e => change('handoffDir', e.target.value) }), 'dirHint')),
           section('fillGroup',
             toggle('sessionFillEnabled', 'fillHint'),
             row('sessionFillThreshold', number('sessionFillThreshold', 1, 100))),
@@ -376,7 +354,7 @@ window.__ModuleLoader__.load({
             row('transcriptMaxChars', number('transcriptMaxChars', 10000, 2000000), 'lengthHint'),
             toggle('transcriptToolOutput', 'toolOutputHint'), toggle('transcriptReasoning')),
           section('subagentGroup',
-            row('subagents', select('subagents', ['off', 'keep', 'interrupt'].map(key => [key, t(key)]))),
+            row('subagents', select('subagents', ['off', 'keep', 'interrupt'].map(key => [key, t(key)])), 'subagentsHint'),
             toggle('subagentTakeover'),
             row('subagentMaxItems', number('subagentMaxItems', 0, 50), 'itemsHint'),
             row('subagentChars', number('subagentChars', 200, 8000), 'excerptHint'))),
@@ -399,10 +377,9 @@ window.__ModuleLoader__.load({
       .dsh-handoff-settings .hs-card { border: 1px solid var(--hs-line); border-radius: 14px; padding: 0 18px; }
       .dsh-handoff-settings .hs-card > * + * { border-top: 1px solid var(--hs-line); }
       .dsh-handoff-settings .hs-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 0; }
-      .dsh-handoff-settings .hs-stack { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
       .dsh-handoff-settings small { display: block; font-size: 12px; line-height: 1.55; color: var(--dsw-alias-label-secondary); }
       .dsh-handoff-settings span small { margin-top: 3px; }
-      .dsh-handoff-settings :is(input,select,textarea,button) {
+      .dsh-handoff-settings :is(input,select,button) {
         font: inherit; color: inherit; background: var(--hs-surface); box-sizing: border-box;
         border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; min-width: 0; padding: 6px 10px; margin: 0;
       }
@@ -420,7 +397,6 @@ window.__ModuleLoader__.load({
       .dsh-handoff-settings input[type=checkbox]:checked::before { transform: translateX(14px); }
       .dsh-handoff-settings input[type=number] { width: 120px; font-variant-numeric: tabular-nums; }
       .dsh-handoff-settings input[type=text] { width: 46%; }
-      .dsh-handoff-settings textarea { width: 100%; resize: vertical; min-height: 76px; }
       .dsh-handoff-settings .hs-actions {
         display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 0; position: sticky;
         bottom: 0; background: var(--hs-surface); border-top: 1px solid var(--hs-line); margin-top: 16px;
@@ -443,34 +419,6 @@ window.__ModuleLoader__.load({
     // Module-level so returning to the old Session does not bounce the user
     // into the new one again (the component remounts when the view changes).
     const autoOpenedSessions = new Set()
-
-    // Legacy prompts asked the source to hand off. Never run them in the new
-    // session unless the user has reviewed and saved a continuation instruction.
-    const PROMPT_STORAGE_KEY = 'dsh-handoff-session.continuationPrompt'
-    const PROMPT_MAX_CHARS = 4000
-
-    function readStoredPrompt(key = PROMPT_STORAGE_KEY) {
-      try {
-        const api = globalThis.localStorage
-        if (api === undefined || api === null) return ''
-        const value = api.getItem(key)
-        return typeof value === 'string' ? value : ''
-      } catch {
-        return ''
-      }
-    }
-
-    function writeStoredPrompt(value) {
-      try {
-        const api = globalThis.localStorage
-        if (api === undefined || api === null) return
-        if (value === '') api.removeItem(PROMPT_STORAGE_KEY)
-        else api.setItem(PROMPT_STORAGE_KEY, value)
-      } catch {
-        // A refused storage write must not break the button; the current
-        // React state still carries the wording for this Session.
-      }
-    }
 
     function pct(value) {
       return `${Math.round(value * 100)}%`
@@ -530,9 +478,6 @@ window.__ModuleLoader__.load({
       const [commandBusy, setCommandBusy] = React.useState(false)
       const [preset, setPreset] = React.useState('')
       const [model, setModel] = React.useState('')
-      const [editing, setEditing] = React.useState(false)
-      const [draftPrompt, setDraftPrompt] = React.useState('')
-      const [customPrompt, setCustomPrompt] = React.useState(readStoredPrompt())
       const [toggleBusy, setToggleBusy] = React.useState(false)
       const [toggleStatus, setToggleStatus] = React.useState('')
       const [commandError, setCommandError] = React.useState('')
@@ -544,14 +489,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!open) return undefined
         const onKey = (event) => {
-          if (event.key !== 'Escape') return
-          // Escape inside the prompt editor cancels the edit only; the panel
-          // stays open so a half-typed wording is not lost by accident.
-          if (editing && rootRef.current?.querySelector('.dsh-handoff-options[open]')) {
-            setEditing(false)
-            return
-          }
-          setOpen(false)
+          if (event.key === 'Escape') setOpen(false)
         }
         const onDown = (event) => {
           if (rootRef.current !== null && !rootRef.current.contains(event.target)) setOpen(false)
@@ -562,7 +500,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey)
           document.removeEventListener('pointerdown', onDown)
         }
-      }, [editing, open])
+      }, [open])
 
       React.useEffect(() => {
         const id = view?.newSessionId
@@ -604,7 +542,8 @@ window.__ModuleLoader__.load({
         if (open) toggleRef.current?.focus?.()
       }, [open])
 
-      const serverOnly = view?.autoHandoff === true && view.fillScope === 'main'
+      const automatic = view?.autoHandoff === true && view.fillScope === 'main'
+      const child = view?.fillScope === 'subagent'
       const failed = view?.handoffFailed === true && !view.handoffPending && !view.handoffSucceeded
       const ratio = Number(view?.ratio) || 0
       const turn = Number(view?.turn) || 0
@@ -619,7 +558,7 @@ window.__ModuleLoader__.load({
       const pending = view?.handoffPending === true || commandBusy
       const waiting = view == null
       const status = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done'
-        : pending ? 'pending' : failed ? 'failed' : serverOnly ? 'server' : 'manual'
+        : pending ? 'pending' : failed ? 'failed' : child ? 'subagent' : automatic ? 'server' : 'manual'
       const idle = status === 'server' || status === 'manual'
       const accent = waiting || !sessionEnabled ? 'var(--dsw-alias-label-tertiary)'
         : succeeded ? 'var(--dsw-alias-state-success-primary)' : failed ? 'var(--dsw-alias-state-error-primary)'
@@ -627,8 +566,8 @@ window.__ModuleLoader__.load({
       const linkedId = view?.newSessionId || (failed && view?.previousSessionId)
       const canOpen = sessionEnabled && (succeeded || failed || pending) && typeof linkedId === 'string' && linkedId !== ''
       const session = getSessions()?.binding?.(sessionId)?.session
-      const commandReady = typeof session?.command === 'function' && view?.fillScope !== 'subagent'
-      const inputWarning = inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
+      const commandReady = !child && typeof session?.command === 'function'
+      const inputWarning = child ? undefined : inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
         : !commandReady ? t('unavailable') : undefined
       const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !succeeded && !pending
       const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
@@ -636,9 +575,9 @@ window.__ModuleLoader__.load({
       const confirmation = view?.handoffConfirmation
       const completedLabel = confirmation === 'tool' ? t('toolConfirmed') : confirmation === 'text' ? t('textConfirmed') : t('done')
       const statusLabel = !sessionEnabled ? t('sessionDisabled') : succeeded ? completedLabel : pending ? stage || t('handoff')
-        : failed ? t('failed') : t(serverOnly ? 'serverLimit' : 'manual')
+        : failed ? t('failed') : t(child ? 'subagent' : automatic ? 'serverLimit' : 'manual')
       const description = !sessionEnabled ? t('sessionDisabledDesc') : succeeded ? t('doneDesc') : workerWait ? t('waitHint')
-        : pending ? t('waiting') : failed ? t('failedDesc') : t(serverOnly ? 'serverLimitDesc' : 'manualDesc')
+        : pending ? t('waiting') : child ? t('subagentDesc') : failed ? t('failedDesc') : t(automatic ? 'serverLimitDesc' : 'manualDesc')
       const openLabel = view?.newSessionId ? t('openNew') : t('openSource')
       const detail = waiting ? t('noData') : canOpen ? [statusLabel, failed && stage, openLabel].filter(Boolean).join(' · ')
         : `${statusLabel} · ${t('context')} ${pct(ratio)} · ${t('turns')} ${turn} · ${t('steps')} ${step}`
@@ -662,25 +601,6 @@ window.__ModuleLoader__.load({
         }
       }, [disabledSessionIds, form, sessionEnabled, sessionId, settings, toggleBusy, toggleReady])
 
-      function beginEditPrompt() {
-        const template = typeof view?.handoffPrompt === 'string' ? view.handoffPrompt.trim() : ''
-        setDraftPrompt(customPrompt || readStoredPrompt('dsh-handoff-session.handoffPrompt') || template)
-        setEditing(true)
-      }
-
-      const savePrompt = React.useCallback(() => {
-        const next = draftPrompt.trim().slice(0, PROMPT_MAX_CHARS)
-        setCustomPrompt(next)
-        writeStoredPrompt(next)
-        setEditing(false)
-      }, [draftPrompt])
-
-      const resetPrompt = React.useCallback(() => {
-        setCustomPrompt('')
-        writeStoredPrompt('')
-        setDraftPrompt('')
-      }, [])
-
       async function requestHandoff() {
         if (!canRequestHandoff) return
         let line = '/handoff'
@@ -693,11 +613,6 @@ window.__ModuleLoader__.load({
           }
           if (preset) line += ` --preset=${preset}`
           if (model) line += ` ${model}`
-          if (customPrompt) line += ' -- ' + customPrompt
-            .replaceAll('{pct}', pct(ratio))
-            .replaceAll('{turn}', String(turn))
-            .replaceAll('{step}', String(step))
-            .replaceAll('{level}', statusLabel)
         }
         setCommandBusy(true)
         setCommandError('')
@@ -766,7 +681,7 @@ window.__ModuleLoader__.load({
                 idle && h('p', null, description)),
               sessionEnabled && h(FillProgress, { saved, view, t })),
             h('div', { className: 'dsh-handoff-actions' },
-              idle && h('details', { className: 'dsh-handoff-options' },
+              idle && commandReady && (presets.length > 0 || models.length > 0) && h('details', { className: 'dsh-handoff-options' },
                 h('summary', null, t('options')),
                 presets.length > 0 && h('label', null, t('mode'),
                   h('select', { className: 'dsh-handoff-mode-select', value: preset, onChange: e => setPreset(e.target.value) },
@@ -776,20 +691,7 @@ window.__ModuleLoader__.load({
                 models.length > 0 && h('label', null, t('model'),
                   h('select', { className: 'dsh-handoff-mode-select', value: model, onChange: e => setModel(e.target.value) },
                     h('option', { value: '' }, t('modelInherit')),
-                    ...models.map(row => h('option', { key: row.id, value: row.id }, `${row.providerName ?? row.provider} · ${row.name ?? row.model}`)))),
-                h('div', { className: 'dsh-handoff-prompt-head' },
-                  t('promptTitle'), !editing && h('small', null, t(customPrompt ? 'promptSourceCustom' : 'promptSourceDefault')),
-                  h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': editing,
-                    onClick: editing ? () => setEditing(false) : beginEditPrompt }, editing ? t('promptCollapse') : t('promptEdit'))),
-                editing && h('div', { className: 'dsh-handoff-prompt-editor' },
-                  h('textarea', {
-                    className: 'dsh-handoff-prompt-input', value: draftPrompt, rows: 4, maxLength: PROMPT_MAX_CHARS,
-                    'aria-label': t('promptTitle'), onChange: e => setDraftPrompt(e.target.value),
-                  }),
-                  h('p', null, t('promptHint')),
-                  h('div', { className: 'dsh-handoff-prompt-actions' },
-                    h('button', { type: 'button', className: 'dsh-handoff-link', onClick: resetPrompt }, t('promptReset')),
-                    h('button', { type: 'button', className: 'dsh-handoff-button dsh-handoff-button-secondary', onClick: savePrompt }, t('promptSave'))))),
+                    ...models.map(row => h('option', { key: row.id, value: row.id }, `${row.providerName ?? row.provider} · ${row.name ?? row.model}`))))),
               h('button', {
                 type: 'button', className: 'dsh-handoff-button dsh-handoff-button-primary',
                 onClick: canOpen ? openNewSession : requestHandoff,
@@ -967,7 +869,7 @@ window.__ModuleLoader__.load({
       .dsh-handoff-options { min-width: 0; margin-right: auto; }
       .dsh-handoff-options[open] { flex-basis: 100%; }
       .dsh-handoff-options summary { justify-content: flex-start; width: fit-content; }
-      .dsh-handoff-options label, .dsh-handoff-prompt-head, .dsh-handoff-prompt-actions {
+      .dsh-handoff-options label {
         display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px;
       }
       .dsh-handoff-mode-select {
@@ -977,30 +879,6 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-bg-layer-1, #fff);
         color: var(--dsw-alias-label-primary, #1a1a1a);
         font: inherit;
-      }
-      .dsh-handoff-prompt-head small { margin-left: auto; }
-      .dsh-handoff-link {
-        padding: 4px 2px;
-        border: 0;
-        background: transparent;
-        color: var(--dsw-alias-brand-primary, #2563eb);
-        font: inherit;
-        cursor: pointer;
-      }
-      .dsh-handoff-link:hover { text-decoration: underline; }
-      .dsh-handoff-prompt-input {
-        display: block;
-        width: 100%;
-        box-sizing: border-box;
-        min-height: 84px;
-        max-height: 200px;
-        padding: 7px 8px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.16));
-        border-radius: 7px;
-        background: var(--dsw-alias-bg-layer-1, #fff);
-        color: var(--dsw-alias-label-primary, #1a1a1a);
-        font: inherit;
-        resize: vertical;
       }
       .dsh-handoff-pop :focus-visible {
         outline: 2px solid var(--dsw-static-blue-500, #2563eb);
@@ -1014,12 +892,6 @@ window.__ModuleLoader__.load({
         cursor: pointer;
       }
       .dsh-handoff-button:disabled { opacity: .5; cursor: default; }
-      .dsh-handoff-button-secondary {
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.12));
-        background: transparent;
-        color: var(--dsw-alias-label-primary, #1a1a1a);
-      }
-      .dsh-handoff-button-secondary:hover { background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.04)); }
       .dsh-handoff-button-primary {
         border: 1px solid transparent;
         background: var(--dsw-alias-brand-primary, #2563eb);

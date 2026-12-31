@@ -63,7 +63,7 @@ git push -u origin main
 ## 步骤 B：仓库设置（两分钟，但漏了会被 CI 打回）
 
 1. 仓库首页右上 **About** 旁的齿轮 → **Topics** 填 `dsh-plugin`（CI 检查这一项）。
-2. Description 填一句和代码一致的话，例如：`Durable session handoff for DeepSeek Harness: pressure-aware handoff docs, a searchable transcript, and automatic continuation in a fresh Session.`
+2. Description 与 `package.json` 的 `description` 保持一致。
 3. 确认仓库是 **Public**。
 
 **然后等满 24 小时再提 PR**——CI 会自动检查"仓库创建满 1 天"，这是硬门槛，提前提会被拒。刚好差几个小时的，等几小时再提，不会有任何不良记录。
@@ -80,19 +80,7 @@ git push -u origin main
 node market/prep-catalog-entry.mjs --owner BlueOcean3214
 ```
 
-产物：`market/submission/BlueOcean3214__dsh-handoff-session.yml`，内容形如：
-
-```yaml
-url: https://github.com/BlueOcean3214/dsh-handoff-session
-name: BlueOcean3214/dsh-handoff-session
-category: session
-description:
-  en: 'Durable session handoff for DeepSeek Harness: pressure-aware handoff docs, a searchable transcript, and automatic continuation in a fresh Session.'
-  zh: 为 DeepSeek Harness 提供会话交接：上下文压力到阈值时写交接文档与可搜索转录，并在新会话里自动继续。
-icon: https://raw.githubusercontent.com/BlueOcean3214/dsh-handoff-session/main/assets/icon-180.png
-```
-
-（`description.en` 里有 `: `，所以生成器自动加了引号——不加引号 YAML 会解析失败。）
+检查[生成的条目](../market/submission/BlueOcean3214__dsh-handoff-session.yml)，确认仓库、双语描述和图标地址正确。
 
 **C2. 提交 `repository` 字段**：`package.json` 变了，先推上去：
 
@@ -105,7 +93,7 @@ git push
 **C3. 提 PR**：
 
 1. 打开 https://github.com/awesome-dsh-plugin/awesome-dsh-plugin → Fork。
-2. 在 fork 里新建文件 `data/plugins/BlueOcean3214__dsh-handoff-session.yml`，粘贴上面的内容。
+2. 在 fork 里新建文件 `data/plugins/BlueOcean3214__dsh-handoff-session.yml`，粘贴步骤 C1 生成的内容。
 3. Commit → 回到上游仓库页面，点 **Compare & pull request**。
 4. PR 标题：`Add BlueOcean3214/dsh-handoff-session`。
 5. PR 正文（简短说明 + 自检，能明显减少来回）：
@@ -115,8 +103,8 @@ Adds dsh-handoff-session, category `session`.
 
 - package.json declares `dsh.bundle` (patch: `cordis.patch.yml`) and `dsh.client` (platform: web).
 - Also published on npm as `dsh-handoff-session`; its `repository` field points back at this repo.
-- Watches turn / step / context thresholds and, when one is crossed, writes a handoff doc plus a
-  searchable transcript, then opens a fresh Session in the same workspace with a continuation prompt.
+- Continues work in a fresh session when a reply hits the output limit or the server requires a new
+  session due to turn or context limits. Also supports manual /handoff and searchable transcripts.
 - Only touches the one new file; no other entries modified.
 ```
 
@@ -135,7 +123,7 @@ Adds dsh-handoff-session, category `session`.
 
 CI 通过只是**前置条件**。维护者会实际读仓库，重点看：
 
-- **描述是否名副其实**（夸大是打回的头号原因；我们的描述只写了实际做的四件事：阈值检测、写文档、写转录、开新会话继续）。
+- **描述是否名副其实**：本地用量只作诊断，不触发交接。
 - 分类是否贴合（`session` = Sessions & Messages，贴合；即使不贴合也是维护者直接改，不会打回）。
 - 是否已有同功能条目 —— **`zhijiangtang/dsh-handoff` 已在列表里，也是会话交接类**。规则的原文是"两个插件做同一件事时先来者保留位置，但这只是平局时的排序依据，不是既得利益；更好维护的、或确实做了新东西的会被收录"。我们和它的差别需要能说清楚，见下面的"差异化"。
 - 是否纯聚合包（不是，我们自己有行为）。
@@ -143,7 +131,7 @@ CI 通过只是**前置条件**。维护者会实际读仓库，重点看：
 
 ### 差异化（写 PR 正文或答复维护者时用得上）
 
-`dsh-handoff` 是一个**导出**工具：把会话导出成文档。我们这个做的是**自动接力**：按轮数/步数/上下文压力三档阈值被动检测 → 到点写交接文档 + 可搜索转录 sidecar（不是把整份对话塞进文档）→ **在同一个工作区新建 Session 并把继续指令发过去**，旧会话可以留着做证据。另外带输入框上方的压力面板和「下个会话模式」下拉框。
+除导出交接文档和可检索转录外，本插件还能在同一工作目录新建会话继续任务。用户可在面板中选择模式和模型，点击「现在交接」直接执行 `/handoff`。
 
 写的时候不要贬低对方，只陈述"它导出，我们接力"。
 

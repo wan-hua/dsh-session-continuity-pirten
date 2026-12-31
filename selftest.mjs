@@ -20,6 +20,7 @@ assert.equal(defaults.contentRedactionEnabled, false)
 assert.equal(defaults.sessionFillEnabled, false)
 assert.equal(defaults.sessionFillThreshold, 20)
 assert.ok(!Object.hasOwn(defaults, 'sessionFillSubagents'))
+assert.ok(!Object.hasOwn(defaults, 'handoffPrompt'))
 assert.equal(defaults.autoArchiveOldSession, true)
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -27,6 +28,8 @@ if (Config === undefined) {
 } else {
   const fields = Config({})
   assert.ok(!Object.hasOwn(Config.dict, 'sessionFillSubagents'))
+  assert.ok(!Object.hasOwn(Config.dict, 'handoffPrompt'))
+  assert.equal(Config({ handoffPrompt: 'legacy', autoHandoff: false }).autoHandoff.get(), false)
   assert.equal(Config({ sessionFillEnabled: true, sessionFillSubagents: false }).sessionFillEnabled.get(), true)
   assert.equal(Config({ sessionFillSubagents: true }).sessionFillEnabled.get(), false)
   assert.equal(Config.dict.disabledSessionIds.meta.hidden, true)
@@ -41,7 +44,7 @@ if (Config === undefined) {
     sessionFillEnabled: 'no', sessionFillThreshold: 0,
     contentRedactionEnabled: 'no',
     handoffDir: ' ', language: 'bad',
-    handoffPrompt: 'x'.repeat(4001), autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
+    autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
     subagents: 'other', subagentMaxItems: 51,
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
   for (const sessionFillThreshold of [-1, 1.5, 101]) {
@@ -334,7 +337,7 @@ const ctx = {
 }
 
 // Model the Loader's stable field handles, including on Hosts without the schema peer.
-const settings = { ...defaults, disabledSessionIds: [] }
+const settings = { ...defaults, disabledSessionIds: [], handoffPrompt: 'legacy' }
 await apply(ctx, Object.fromEntries(Object.keys(settings).map(key => [key, { get: () => settings[key] }])))
 function updateSettings(changes) {
   Object.assign(settings, changes)
@@ -1015,10 +1018,10 @@ delete ctx.sessionController.selectModel
 
 // Existing callbacks must see edits without a new apply() or a Session event.
 {
-  updateSettings({ handoffPrompt: 'Continue at {step}', autoOpenNewSession: false })
+  updateSettings({ autoOpenNewSession: false })
   const view = projection.wire.view(state)
   assert.equal(Object.hasOwn(view, 'level'), false)
-  assert.equal(view.handoffPrompt, 'Continue at {step}')
+  assert.equal(Object.hasOwn(view, 'handoffPrompt'), false)
   assert.equal(view.autoOpenNewSession, false)
 
   updateSettings({ autoHandoff: false, language: 'en', handoffDir: 'custom', transcript: false, subagents: 'off' })
