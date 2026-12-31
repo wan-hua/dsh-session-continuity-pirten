@@ -7,6 +7,7 @@ export const MAX_FILL_STEPS = 100
 const TOOL = 'read_project_doc'
 export const isFillTool = name => name === TOOL || name === 'session_fill_step'
 const LINES = 12
+const MAX_SCAN_BYTES = 1024 * 1024 // Do not scan an entire minified file just to find the next excerpt.
 const ROOT_DOC = /^(?:readme|changelog|contributing|license|overview|usage|getting-started)(?:\.[a-z]{2}(?:-[a-z]{2})?)?\.(?:md|mdx|rst|txt)$/i
 const DOC = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,119}\.(?:md|mdx|rst|txt)$/iu
 const SOURCE = 'session-fill'
@@ -36,34 +37,51 @@ function documents(cwd) {
   return queue
 }
 
+function sameDocument(stat, expected) {
+  return stat?.isFile() && stat.nlink === 1 && (!expected || (stat.dev === expected.dev && stat.ino === expected.ino &&
+    stat.size === expected.size && stat.mtimeMs === expected.mtimeMs))
+}
+
 function nextDocument({ cwd, queue }) {
   while (queue.length) {
     const doc = queue[0]
     if (!doc.path.startsWith('docs/') || lstatSync(join(cwd, 'docs'), { throwIfNoEntry: false })?.isDirectory()) {
       const stat = lstatSync(join(cwd, doc.path), { throwIfNoEntry: false })
-      if (stat?.isFile() && stat.nlink === 1 && stat.size > doc.position) return { ...doc, stat }
+      if (sameDocument(stat, doc.stat) && stat.size > doc.position) return { ...doc, stat }
     }
     queue.shift()
   }
 }
 
-async function readDocument({ cwd, queue }, doc) {
+async function readDocument({ cwd, queue }, doc, signal) {
   queue.shift() // Do not retry an unreadable excerpt on the next reply.
   const file = await open(join(cwd, doc.path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = await file.stat()
-    if (!stat.isFile() || stat.nlink !== 1 || stat.dev !== doc.stat.dev || stat.ino !== doc.stat.ino) {
+    if (!sameDocument(stat, doc.stat)) {
       throw new Error('Project document changed before reading.')
     }
-    const { bytesRead, buffer } = await file.read({ position: doc.position })
-    const lines = buffer.toString('utf8', 0, bytesRead).split('\n', LINES + 1)
-    const chunk = lines.slice(0, LINES).join('\n')
-    if (!chunk.trim() || chunk.includes('\0')) throw new Error('No readable document text.')
-    const position = doc.position + Buffer.byteLength(chunk) + 1
-    if (lines.length > LINES && position < stat.size) {
-      queue.push({ path: doc.path, offset: doc.offset + LINES, position })
+    // Track line boundaries in bytes across reads, retaining only the UTF-8 prefix for 1024 UTF-16 units.
+    const prefix = Buffer.alloc(3 * 1024)
+    const buffer = Buffer.alloc(16 * 1024)
+    let position = doc.position, used = 0, lines = 0
+    const end = Math.min(stat.size, doc.position + MAX_SCAN_BYTES)
+    while (position < end && lines < LINES) {
+      signal.throwIfAborted()
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, end - position), position)
+      if (!bytesRead) break
+      for (let i = 0; i < bytesRead; i++) {
+        position++
+        if (buffer[i] === 0) throw new Error('No readable document text.')
+        if (buffer[i] === 10 && ++lines === LINES) break
+        if (used < prefix.length) prefix[used++] = buffer[i]
+      }
     }
-    return chunk.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '')
+    const chunk = prefix.toString('utf8', 0, used).slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '')
+    if (!chunk.trim()) throw new Error('No readable document text.')
+    if (!sameDocument(await file.stat(), stat)) throw new Error('Project document changed while reading.')
+    if (lines === LINES && position < stat.size) queue.push({ path: doc.path, offset: doc.offset + LINES, position, stat })
+    return chunk
   } finally {
     await file.close()
   }
@@ -110,13 +128,17 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
     }
   }
 
-  // A live settings change can shorten an active run, never raise its original budget.
-  function remaining(agent, turn, limit = MAX_FILL_STEPS) {
+  function enabledConfig(session) {
     if (disposed) return
     const config = getConfig()
-    if (!config.sessionFillEnabled || config.disabledSessionIds?.includes?.(String(agent.session.id)) ||
-        agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
+    if (config.sessionFillEnabled && !config.disabledSessionIds?.includes?.(String(session.id))) return config
+  }
+
+  // A live settings change can shorten an active run, never raise its original budget.
+  function remaining(agent, turn, limit = MAX_FILL_STEPS) {
     const { session } = agent
+    const config = enabledConfig(session)
+    if (!config || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) return
     const state = getState(session)
     if (!state?.fillScope || state.turn !== turn || state.fillBlocked || state.handoffPending?.length || state.handoffSucceeded || handingOff(session)) return
     const target = Math.min(config.sessionFillThreshold, limit)
@@ -146,13 +168,15 @@ export function installSessionFill(ctx, getConfig, getState, handingOff = () => 
       output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
       presentCall: ({ path, offset }) => ({ card: 'generic', kind: 'read', title: `${path}:${offset}` }),
       async execute(args, exec) {
-        if (runs.get(session) !== run || exec.agent !== agent || !matchesRead(run, args) || localDirectory(ctx, session) !== plan.cwd) {
+        if (runs.get(session) !== run || exec.agent !== agent || !matchesRead(run, args) ||
+            !enabledConfig(session) || localDirectory(ctx, session) !== plan.cwd) {
           throw new Error('This document read is not active.')
         }
         run.phase = 'reading'
         exec.signal.throwIfAborted()
-        const text = await readDocument(plan, run.doc)
+        const text = await readDocument(plan, run.doc, exec.signal)
         exec.signal.throwIfAborted()
+        if (!enabledConfig(session)) throw new Error('This document read is not active.')
         // Return to turn-stopping each time: a bare tool continuation would still
         // spend a request if its pre-step messages were rewritten to empty.
         exec.concludeTurn()

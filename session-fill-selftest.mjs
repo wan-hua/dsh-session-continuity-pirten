@@ -216,19 +216,64 @@ for (const options of [
   }
 }
 
-{
-  const cwd = join(testRoot, 'replaced')
+for (const replace of [true, false]) {
+  const cwd = join(testRoot, replace ? 'replaced' : 'rewritten')
   mkdirSync(cwd)
   const path = join(cwd, 'README.md')
   writeFileSync(path, 'original')
   const f = fixture(false, { cwd })
   f.stop()
   await f.openFill(1)
-  renameSync(path, path + '.old')
+  if (replace) renameSync(path, path + '.old')
   writeFileSync(path, 'replacement')
   await assert.rejects(f.execute(readArgs(1), () => {}), /changed before reading/)
   f.end('aborted')
   await f.idle()
+  f.clean()
+}
+
+for (const disable of [
+  f => { f.config.sessionFillEnabled = false },
+  f => { f.config.disabledSessionIds = [f.agent.session.id] },
+  f => f.dispose(),
+]) {
+  const f = fixture()
+  f.stop()
+  await f.openFill(1)
+  disable(f) // The model request was admitted, but the document has not been read yet.
+  await assert.rejects(f.execute(readArgs(1), () => {}), /not active/)
+  assert.equal((await f.enter([])).kind, 'reject')
+  f.clean()
+}
+
+{
+  const f = fixture()
+  f.stop()
+  await f.openFill(1)
+  const reading = f.execute(readArgs(1), () => {})
+  f.config.sessionFillEnabled = false
+  await assert.rejects(reading, /not active/, 'do not return an in-flight excerpt after disabling fill')
+  assert.equal((await f.enter([])).kind, 'reject')
+  f.clean()
+}
+
+for (const mode of ['stale-offset', 'long-lines', 'scan-limit']) {
+  const cwd = join(testRoot, mode)
+  mkdirSync(cwd)
+  const line = '长'.repeat(mode === 'scan-limit' ? 350000 : 6000)
+  const path = join(cwd, 'README.md')
+  writeFileSync(path, [line, ...Array(11).fill('short'), 'line 13'].join('\n'))
+  const f = fixture(false, { cwd })
+  f.stop()
+  await f.openFill(1)
+  assert.equal(await f.execute(readArgs(1), () => {}), line.slice(0, 1024))
+  if (mode === 'stale-offset') writeFileSync(path, line.repeat(2))
+  f.stop()
+  if (mode === 'long-lines') {
+    await f.openFill(3) // README.md:13, even when line 1 exceeds one read buffer.
+    assert.equal(await f.execute(readArgs(3), () => {}), 'line 13')
+    f.stop()
+  } else assert.deepEqual(f.inbox.nextStep, [], `do not continue past ${mode}`)
   f.clean()
 }
 
