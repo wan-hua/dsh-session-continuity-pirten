@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
         handoffInputBlocked: '请先发送或处理当前草稿、引用和附件；交接不会替换未发送的输入。',
         handoffInputUnavailable: '无法读取当前输入状态，交接已暂时禁用以保护草稿。',
         sessionEnabled: '启用本会话插件',
-        sessionEnabledHint: '仅关闭当前会话，不修改全局插件设置；同时暂停本会话内容脱敏。',
+        sessionEnabledHint: '关闭后，本会话的内容脱敏也会暂停。',
         sessionDisabled: '本会话已关闭',
         sessionDisabledDesc: '本会话不会自动交接或进行会话填充。打开此开关后恢复。',
         sessionEnabledSaved: '已启用本会话',
@@ -119,25 +119,20 @@ window.__ModuleLoader__.load({
         saved: '已保存',
         unsaved: '有未保存的更改',
         inactiveEdits: '已关闭的选项只保留原值。要保存修改，请先重新启用。',
-        subtitle: '下方计数仅供参考，不会触发交接。',
+        subtitle: '计数仅供参考，不会触发交接。',
+        options: '交接选项',
         context: '上下文',
         turns: '轮数',
         steps: '步数',
         mode: '下个会话模式',
         modeInherit: '继承当前模式',
-        modeHint: '新会话用这个模式启动',
         modeBroken: '（不可用）',
         modeDefault: '默认',
         modePrompt: '下个会话模式：{name}（agentPreset: "{id}"）。请在调用 session_handoff 时把 agentPreset 设为 "{id}"。',
         model: '下个会话模型',
         modelInherit: '继承当前模型',
-        modelHint: '新会话用这个模型启动',
         modelNone: '暂无可用模型',
         modelPrompt: '下个会话模型：{model}。请在调用 session_handoff 时把 model 设为 "{model}"。',
-        step1: '写入交接文档',
-        step2: '开启新会话',
-        step3: '确认新会话启动',
-        later: '稍后',
         now: '现在交接',
         handoff: '交接中…',
         done: '已交接',
@@ -154,16 +149,15 @@ window.__ModuleLoader__.load({
         open: '查看',
         close: '关闭',
         aria: '会话交接状态',
-        note: '点击后会向当前会话发送交接请求。',
         unavailable: '当前会话不可输入，无法发起交接。',
         handoffPrompt: '请执行会话交接（上下文 {pct}，{turn} 轮，{step} 步）：先安全结束当前工作，写一份完整交接文档并调用 session_handoff 开启新会话。',
         promptTitle: '交接提示词',
         promptEdit: '编辑',
         promptCollapse: '收起',
         promptHint: '可用占位符：{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
-        promptSourceDefault: '当前使用内置默认文案，点「编辑」可以改。',
-        promptSourceCustom: '当前使用你自定义的文案（只保存在这台设备）。',
-        promptSourceConfig: '当前使用插件配置里的文案，点「编辑」可在这台设备上覆盖。',
+        promptSourceDefault: '内置默认',
+        promptSourceCustom: '本机自定义',
+        promptSourceConfig: '插件配置',
         promptSave: '保存',
         promptReset: '恢复默认',
       },
@@ -215,7 +209,7 @@ window.__ModuleLoader__.load({
         handoffInputBlocked: 'Send or handle the current draft, references, and attachments first. Handoff will not replace unsent input.',
         handoffInputUnavailable: 'Current input state is unavailable. Handoff is disabled to protect your draft.',
         sessionEnabled: 'Enable this session',
-        sessionEnabledHint: 'Only this session changes; the global setting is unchanged. Content redaction also pauses here.',
+        sessionEnabledHint: 'Turning this off also pauses redaction here.',
         sessionDisabled: 'Session plugin off',
         sessionDisabledDesc: 'Automatic handoff and session filling are paused for this session. Turn this on to resume.',
         sessionEnabledSaved: 'Session plugin enabled',
@@ -257,24 +251,19 @@ window.__ModuleLoader__.load({
         inactiveEdits: 'Disabled settings keep their saved values. Re-enable them to save edits.',
         title: 'Session handoff',
         subtitle: 'Counts are read-only and never trigger handoff.',
+        options: 'Handoff options',
         context: 'Context',
         turns: 'Turns',
         steps: 'Steps',
         mode: 'Next session mode',
         modeInherit: 'Inherit current mode',
-        modeHint: 'The fresh session starts with this mode',
         modeBroken: ' (unavailable)',
         modeDefault: 'default',
         modePrompt: 'Next session mode: {name} (agentPreset: "{id}"). When calling session_handoff, set agentPreset to "{id}".',
         model: 'Next session model',
         modelInherit: 'Inherit current model',
-        modelHint: 'The fresh session starts with this model',
         modelNone: 'No models available',
         modelPrompt: 'Next session model: {model}. When calling session_handoff, set model to "{model}".',
-        step1: 'Write the handoff',
-        step2: 'Open a fresh session',
-        step3: 'Confirm startup',
-        later: 'Later',
         now: 'Hand off now',
         handoff: 'Handing off…',
         done: 'Handed off',
@@ -291,16 +280,15 @@ window.__ModuleLoader__.load({
         open: 'Details',
         close: 'Close',
         aria: 'Session handoff status',
-        note: 'Click to send a handoff request to this session.',
         unavailable: 'This session cannot accept input right now.',
         handoffPrompt: 'Please hand off this session (context {pct}, {turn} turns, {step} steps). Safely wrap up the current work, write a complete handoff, and call session_handoff to open a fresh session.',
         promptTitle: 'Handoff instruction',
         promptEdit: 'Edit',
         promptCollapse: 'Close',
         promptHint: 'Placeholders: {pct} context usage, {turn} turns, {step} steps. Leave empty to use the default.',
-        promptSourceDefault: 'Using the built-in wording. Edit it to make the request your own.',
-        promptSourceCustom: 'Using your custom wording (saved on this device only).',
-        promptSourceConfig: 'Using the wording from the plugin config. Edit it to override on this device.',
+        promptSourceDefault: 'Built-in',
+        promptSourceCustom: 'Custom on this device',
+        promptSourceConfig: 'Plugin settings',
         promptSave: 'Save',
         promptReset: 'Reset',
       },
@@ -566,7 +554,7 @@ window.__ModuleLoader__.load({
           if (event.key !== 'Escape') return
           // Escape inside the prompt editor cancels the edit only; the panel
           // stays open so a half-typed wording is not lost by accident.
-          if (editing) {
+          if (editing && rootRef.current?.querySelector('.dsh-handoff-options[open]')) {
             setEditing(false)
             return
           }
@@ -649,6 +637,7 @@ window.__ModuleLoader__.load({
       const waiting = view == null
       const status = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done'
         : pending ? 'pending' : failed ? 'failed' : serverOnly ? 'server' : 'manual'
+      const idle = status === 'server' || status === 'manual'
       const accent = waiting || !sessionEnabled ? 'var(--dsw-alias-label-tertiary)'
         : succeeded ? 'var(--dsw-alias-state-success-primary)' : failed ? 'var(--dsw-alias-state-error-primary)'
         : pending ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)'
@@ -768,205 +757,60 @@ window.__ModuleLoader__.load({
                'aria-labelledby': panelTitleId,
                'aria-modal': 'false',
              },
-            h(
-              'div',
-              { className: 'dsh-handoff-pop-head' },
-              h(
-                'div',
-                { className: 'dsh-handoff-pop-title' },
-                 h('strong', { id: panelTitleId }, t('title')),
-                h('span', null, t('subtitle')),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-handoff-icon-button',
-                  'aria-label': t('close'),
-                  onClick: () => setOpen(false),
-                },
-                '×',
-              ),
-            ),
-             h(
-               'div',
-               { className: 'dsh-handoff-status', style: { background: `color-mix(in srgb, ${accent} 9%, transparent)`, borderColor: `color-mix(in srgb, ${accent} 22%, transparent)` } },
-              h('span', { className: 'dsh-handoff-dot', style: { background: accent } }),
-              h(
-                'div',
-                { className: 'dsh-handoff-status-copy' },
-                h('strong', { style: { color: accent } }, statusLabel),
-                 h('p', { role: 'status' }, description),
-                 sessionEnabled && workerWait && h(WorkerProgress, { wait: workerWait, t }),
-               ),
-             ),
-             h(
-               'div',
-               { className: 'dsh-handoff-session-toggle' },
-               h(
-                 'label',
-                 { className: 'dsh-handoff-session-toggle-label' },
-                 h('span', null,
-                   h('strong', null, t('sessionEnabled')),
-                   h('small', null, t('sessionEnabledHint')),
-                 ),
-                 h('input', {
-                   ref: toggleRef,
-                   type: 'checkbox',
-                   role: 'switch',
-                   checked: sessionEnabled,
-                   'aria-checked': sessionEnabled,
-                   disabled: !toggleReady || toggleBusy,
-                   onChange: toggleSession,
-                 }),
-               ),
-               h('p', { className: 'dsh-handoff-toggle-status', role: 'status' },
-                 toggleStatus ? t(toggleStatus) : !toggleReady ? t('sessionToggleUnavailable') : ''),
-             ),
-             sessionEnabled && h(FillProgress, { saved, view, t }),
-             h('dl', { className: 'dsh-handoff-metrics' }, ...[
-               ['turns', turn], ['steps', step], ['ratioLabel', pct(ratio)],
-               ['contextTokens', view.tokenCount ?? view.lastInputTokens], ['outputTokens', view.outputTokens],
-             ].map(([label, value]) => h('div', { key: label, className: 'dsh-handoff-metric' },
-               h('dt', null, t(label)), h('dd', null, String(value ?? '—'))))),
-            !failed && presets.length > 0 &&
-              h(
-                'div',
-                { className: 'dsh-handoff-mode' },
-                h(
-                  'label',
-                  { className: 'dsh-handoff-mode-label' },
-                  t('mode'),
-                  h(
-                    'select',
-                    {
-                      className: 'dsh-handoff-mode-select',
-                      value: preset,
-                      onChange: (event) => setPreset(event.target.value),
-                    },
+            h('div', { className: 'dsh-handoff-pop-head' },
+              h('strong', { id: panelTitleId }, t('title')),
+              h('span', { role: 'status', style: { color: accent } }, statusLabel),
+              h('button', { type: 'button', className: 'dsh-handoff-icon-button',
+                'aria-label': t('close'), onClick: () => setOpen(false) }, '×')),
+            !idle && h('p', null, description),
+            sessionEnabled && workerWait && h(WorkerProgress, { wait: workerWait, t }),
+            h('label', { className: 'dsh-handoff-session-toggle-label' },
+              h('span', null, t('sessionEnabled'), h('small', null, t('sessionEnabledHint'))),
+              h('input', {
+                ref: toggleRef, type: 'checkbox', role: 'switch', checked: sessionEnabled,
+                'aria-checked': sessionEnabled, disabled: !toggleReady || toggleBusy, onChange: toggleSession,
+              })),
+            h('p', { role: 'status' }, toggleStatus ? t(toggleStatus) : !toggleReady ? t('sessionToggleUnavailable') : ''),
+            h('div', { className: 'dsh-handoff-stats' },
+              h('details', null,
+                h('summary', null, ...[['turns', turn], ['steps', step], ['ratioLabel', pct(ratio)]].map(([key, value]) =>
+                  h('span', { key, className: 'dsh-handoff-metric' }, h('span', null, t(key)), h('b', null, String(value))))),
+                h('dl', null, ...[['contextTokens', view.tokenCount ?? view.lastInputTokens], ['outputTokens', view.outputTokens]]
+                  .map(([key, value]) => h('div', { key }, h('dt', null, t(key)), h('dd', null, String(value ?? '—'))))),
+                h('p', null, t('subtitle')),
+                idle && h('p', null, description)),
+              sessionEnabled && h(FillProgress, { saved, view, t })),
+            h('div', { className: 'dsh-handoff-actions' },
+              idle && h('details', { className: 'dsh-handoff-options' },
+                h('summary', null, t('options')),
+                presets.length > 0 && h('label', null, t('mode'),
+                  h('select', { className: 'dsh-handoff-mode-select', value: preset, onChange: e => setPreset(e.target.value) },
                     h('option', { value: '' }, t('modeInherit')),
-                    ...presets.map((row) =>
-                      h(
-                        'option',
-                        { key: row.id, value: row.id, disabled: row.broken === true },
-                        `${row.name ?? row.id}${row.isDefault === true ? ` · ${t('modeDefault')}` : ''}${row.broken === true ? t('modeBroken') : ''}`,
-                      ),
-                    ),
-                  ),
-                ),
-                h('span', { className: 'dsh-handoff-mode-hint' }, t('modeHint')),
-              ),
-            !failed && models.length > 0 &&
-              h(
-                'div',
-                { className: 'dsh-handoff-mode' },
-                h(
-                  'label',
-                  { className: 'dsh-handoff-mode-label' },
-                  t('model'),
-                  h(
-                    'select',
-                    {
-                      className: 'dsh-handoff-mode-select',
-                      value: model,
-                      onChange: (event) => setModel(event.target.value),
-                    },
+                    ...presets.map(row => h('option', { key: row.id, value: row.id, disabled: row.broken === true },
+                      `${row.name ?? row.id}${row.isDefault === true ? ` · ${t('modeDefault')}` : ''}${row.broken === true ? t('modeBroken') : ''}`)))),
+                models.length > 0 && h('label', null, t('model'),
+                  h('select', { className: 'dsh-handoff-mode-select', value: model, onChange: e => setModel(e.target.value) },
                     h('option', { value: '' }, t('modelInherit')),
-                    ...models.map((row) =>
-                      h(
-                        'option',
-                        { key: row.id, value: row.id },
-                        `${row.providerName ?? row.provider} · ${row.name ?? row.model}`,
-                      ),
-                    ),
-                  ),
-                ),
-                h('span', { className: 'dsh-handoff-mode-hint' }, t('modelHint')),
-              ),
-            !failed && h(
-              'div',
-              { className: 'dsh-handoff-prompt' },
-              h(
-                'div',
-                { className: 'dsh-handoff-prompt-head' },
-                h('strong', null, t('promptTitle')),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dsh-handoff-link',
-                    onClick: editing ? () => setEditing(false) : beginEditPrompt,
-                  },
-                  editing ? t('promptCollapse') : t('promptEdit'),
-                ),
-              ),
-              editing
-                ? h(
-                    'div',
-                    { className: 'dsh-handoff-prompt-editor' },
-                    h('textarea', {
-                      className: 'dsh-handoff-prompt-input',
-                      value: draftPrompt,
-                      rows: 6,
-                      maxLength: PROMPT_MAX_CHARS,
-                      placeholder: defaultPrompt,
-                      'aria-label': t('promptTitle'),
-                      onChange: (event) => setDraftPrompt(event.target.value),
-                    }),
-                    h('p', { className: 'dsh-handoff-prompt-hint' }, t('promptHint')),
-                    h(
-                      'div',
-                      { className: 'dsh-handoff-prompt-actions' },
-                      h(
-                        'button',
-                        { type: 'button', className: 'dsh-handoff-link', onClick: resetPrompt },
-                        t('promptReset'),
-                      ),
-                      h(
-                        'button',
-                        { type: 'button', className: 'dsh-handoff-button dsh-handoff-button-secondary', onClick: savePrompt },
-                        t('promptSave'),
-                      ),
-                    ),
-                  )
-                : h('p', { className: 'dsh-handoff-prompt-current' }, promptSource),
-            ),
-            h(
-              'div',
-              { className: 'dsh-handoff-flow' },
-              h('span', null, t('step1')),
-              h('span', { className: 'dsh-handoff-arrow' }, '→'),
-              h('span', null, t('step2')),
-              h('span', { className: 'dsh-handoff-arrow' }, '→'),
-              h('span', null, t('step3')),
-            ),
-            h(
-              'div',
-              { className: 'dsh-handoff-actions' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-handoff-button dsh-handoff-button-secondary',
-                  onClick: () => setOpen(false),
-                },
-                t('later'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dsh-handoff-button dsh-handoff-button-primary',
-                  onClick: canOpen ? openNewSession : requestHandoff,
-                  disabled: !canOpen && !canRequestHandoff,
-                  title: canOpen ? undefined : inputWarning,
-                },
-                canOpen ? openLabel : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : t('now'),
-              ),
-            ),
-            !canOpen && inputWarning
-              ? h('p', { className: 'dsh-handoff-note', role: 'status' }, inputWarning)
-              : !failed && !succeeded && !pending && h('p', { className: 'dsh-handoff-note' }, t('note')),
+                    ...models.map(row => h('option', { key: row.id, value: row.id }, `${row.providerName ?? row.provider} · ${row.name ?? row.model}`)))),
+                h('div', { className: 'dsh-handoff-prompt-head' },
+                  t('promptTitle'), !editing && h('small', null, promptSource),
+                  h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': editing,
+                    onClick: editing ? () => setEditing(false) : beginEditPrompt }, editing ? t('promptCollapse') : t('promptEdit'))),
+                editing && h('div', { className: 'dsh-handoff-prompt-editor' },
+                  h('textarea', {
+                    className: 'dsh-handoff-prompt-input', value: draftPrompt, rows: 4, maxLength: PROMPT_MAX_CHARS,
+                    placeholder: defaultPrompt, 'aria-label': t('promptTitle'), onChange: e => setDraftPrompt(e.target.value),
+                  }),
+                  h('p', null, t('promptHint')),
+                  h('div', { className: 'dsh-handoff-prompt-actions' },
+                    h('button', { type: 'button', className: 'dsh-handoff-link', onClick: resetPrompt }, t('promptReset')),
+                    h('button', { type: 'button', className: 'dsh-handoff-button dsh-handoff-button-secondary', onClick: savePrompt }, t('promptSave'))))),
+              h('button', {
+                type: 'button', className: 'dsh-handoff-button dsh-handoff-button-primary',
+                onClick: canOpen ? openNewSession : requestHandoff,
+                disabled: !canOpen && !canRequestHandoff, title: canOpen ? undefined : inputWarning,
+              }, canOpen ? openLabel : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : t('now'))),
+            !canOpen && inputWarning && h('p', { role: 'status' }, inputWarning),
           ),
         h(
           'button',
@@ -991,24 +835,16 @@ window.__ModuleLoader__.load({
       )
     }
 
-    const styles = `      .dsh-handoff-root {
+    const styles = `
+      .dsh-handoff-root {
         position: relative;
         display: inline-flex;
         align-items: center;
-         margin: 0;
+        margin: 0;
         width: auto;
         min-height: 0;
         font-family: inherit;
         color: var(--dsw-alias-label-primary, #1a1a1a);
-      }
-      .dsh-handoff-fill-progress {
-        color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px;
-         display: block; margin: 0 0 12px; padding: 8px 10px;
-         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1)); border-radius: 9px;
-         font-variant-numeric: tabular-nums; white-space: nowrap;
-      }
-      .dsh-handoff-fill-progress[role=progressbar] {
-        background: linear-gradient(to right, currentColor var(--fill-progress), var(--dsw-alias-bg-layer-2) 0) bottom / 100% 2px no-repeat;
       }
       .dsh-handoff-bar {
         display: inline-flex;
@@ -1047,159 +883,127 @@ window.__ModuleLoader__.load({
         .dsh-handoff-icon { animation: none !important; }
       }
       .dsh-handoff-pop {
+        --handoff-muted: var(--dsw-alias-label-secondary, #646970);
+        --handoff-line: var(--dsw-alias-border-l1, rgba(0,0,0,.12));
         position: absolute;
-         right: auto;
-         bottom: calc(100% + 6px);
-         left: 0;
-        width: min(360px, calc(100vw - 24px));
+        bottom: calc(100% + 6px);
+        left: 0;
+        box-sizing: border-box;
+        width: min(340px, calc(100vw - 64px));
         z-index: 40;
-        max-height: min(62vh, 560px);
+        max-height: min(70vh, 560px);
         overflow: auto;
-        padding: 14px;
+        padding: 12px 14px;
+        font-size: 12px;
+        line-height: 1.5;
+        white-space: normal;
+        overflow-wrap: anywhere;
         border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12));
         border-radius: 12px;
         background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-base, #fff));
         box-shadow: 0 12px 32px rgba(0, 0, 0, .18);
       }
-      .dsh-handoff-pop-head {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 10px;
+      .dsh-handoff-pop p, .dsh-handoff-pop small {
+        display: block; margin: 0; color: var(--handoff-muted); font-size: 11px;
       }
-      .dsh-handoff-pop-title { display: flex; flex-direction: column; gap: 2px; }
-      .dsh-handoff-pop-title strong { font-size: 13px; }
-      .dsh-handoff-pop-title span {
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55));
-        font-size: 11px;
-      }
+      .dsh-handoff-pop p:not(:empty) { margin-top: 5px; }
+      .dsh-handoff-pop-head { display: flex; align-items: center; gap: 10px; }
+      .dsh-handoff-pop-head strong { font-size: 14px; flex: none; }
+      .dsh-handoff-pop-head span { font-size: 11px; }
       .dsh-handoff-icon-button {
+        flex: none;
+        margin-left: auto;
+        padding: 0;
         width: 24px;
         height: 24px;
         border: 0;
         border-radius: 6px;
         background: transparent;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55));
+        color: var(--handoff-muted);
         font-size: 18px;
         line-height: 1;
         cursor: pointer;
       }
       .dsh-handoff-icon-button:hover { background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.05)); }
-      .dsh-handoff-status {
-        display: flex;
-        align-items: flex-start;
-        gap: 9px;
-        padding: 9px 10px;
-        border: 1px solid;
-        border-radius: 9px;
-        margin-bottom: 12px;
-      }
-      .dsh-handoff-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        margin-top: 4px;
-        flex: 0 0 auto;
-      }
-      .dsh-handoff-status-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
       .dsh-handoff-workers ul { max-height: 120px; overflow: auto; padding: 0; margin: 5px 0 0; }
       .dsh-handoff-workers li { display: flex; gap: 8px; justify-content: space-between; font-size: 11px; line-height: 1.7; }
       .dsh-handoff-workers li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .dsh-handoff-workers li span:last-child { flex-shrink: 0; }
-      .dsh-handoff-status-copy strong { font-size: 12px; }
-      .dsh-handoff-status-copy p {
-         margin: 0;
-         color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65));
-         font-size: 11px;
-         line-height: 1.5;
-       }
-      .dsh-handoff-session-toggle {
-         margin-bottom: 12px;
-         padding: 9px 10px;
-         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1));
-         border-radius: 9px;
-      }
       .dsh-handoff-session-toggle-label {
-         display: flex; align-items: center; justify-content: space-between; gap: 12px;
-         cursor: pointer;
-      }
-      .dsh-handoff-session-toggle-label > span { display: flex; flex-direction: column; gap: 2px; }
-      .dsh-handoff-session-toggle-label strong { font-size: 11px; }
-      .dsh-handoff-session-toggle-label small,
-      .dsh-handoff-toggle-status {
-         color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55)); font-size: 10px; line-height: 1.5;
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        margin-top: 10px; cursor: pointer;
       }
       .dsh-handoff-session-toggle-label input {
-         appearance: none; padding: 3px; border: 0; flex: none; width: 36px; height: 22px;
-         border-radius: 20px; background: var(--dsw-alias-state-idle-primary, rgba(0,0,0,.2));
-         cursor: pointer;
+        appearance: none; box-sizing: border-box; margin: 0; padding: 3px; border: 0; flex: none;
+        width: 36px; height: 22px; border-radius: 20px; cursor: pointer;
+        background: var(--dsw-alias-state-idle-primary, rgba(0,0,0,.2));
       }
       .dsh-handoff-session-toggle-label input::before {
-         content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
-         background: var(--dsw-alias-bg-base, #fff); transition: transform .16s ease;
+        content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
+        background: var(--dsw-alias-bg-base, #fff); transition: transform .16s ease;
       }
-      .dsh-handoff-session-toggle-label input:checked { background: var(--dsw-alias-brand-primary); }
+      .dsh-handoff-session-toggle-label input:checked { background: var(--dsw-alias-brand-primary, #2563eb); }
       .dsh-handoff-session-toggle-label input:checked::before { transform: translateX(14px); }
       .dsh-handoff-session-toggle-label input:disabled { cursor: default; opacity: .55; }
-      .dsh-handoff-toggle-status { margin: 5px 0 0; }
-      .dsh-handoff-metrics { margin: 0 0 12px; font-size: 12px; }
-      .dsh-handoff-metric { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; }
-      .dsh-handoff-metric dt { color: var(--dsw-alias-label-secondary); }
-      .dsh-handoff-metric dd { margin: 0; font-variant-numeric: tabular-nums; }
-      .dsh-handoff-mode {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-        margin-bottom: 12px;
-        font-size: 11px;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65));
+      .dsh-handoff-pop summary {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+        min-height: 28px; cursor: pointer; list-style: none; color: var(--handoff-muted);
       }
-      .dsh-handoff-mode-label { display: inline-flex; align-items: center; gap: 6px; }
+      .dsh-handoff-pop summary::-webkit-details-marker { display: none; }
+      .dsh-handoff-pop summary::after {
+        content: ''; width: 6px; height: 6px; margin: 0 3px 3px;
+        border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+      }
+      .dsh-handoff-pop details[open] > summary::after { transform: rotate(225deg); margin-bottom: -3px; }
+      .dsh-handoff-pop summary:hover { color: var(--dsw-alias-label-primary); }
+      .dsh-handoff-stats {
+        border-block: 1px solid var(--handoff-line); margin: 10px 0; padding: 6px 0;
+        font-variant-numeric: tabular-nums;
+      }
+      .dsh-handoff-stats summary { justify-content: space-between; }
+      .dsh-handoff-metric { display: inline-flex; gap: 5px; align-items: baseline; }
+      .dsh-handoff-metric b { color: var(--dsw-alias-label-primary, #1a1a1a); font-size: 13px; font-weight: 600; }
+      .dsh-handoff-stats dl { margin: 4px 0; }
+      .dsh-handoff-stats dl div { display: flex; justify-content: space-between; gap: 8px; }
+      .dsh-handoff-stats dt { color: var(--handoff-muted); }
+      .dsh-handoff-stats dd { margin: 0; }
+      .dsh-handoff-fill-progress {
+        display: flex; align-items: center; gap: 10px; margin: 4px 0;
+        color: var(--handoff-muted); font-size: 11px;
+      }
+      .dsh-handoff-fill-progress[role=progressbar]::after {
+        content: ''; flex: 1; height: 3px; border-radius: 3px;
+        background: linear-gradient(to right, currentColor var(--fill-progress), var(--handoff-line) 0);
+      }
+      .dsh-handoff-actions {
+        display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+      }
+      .dsh-handoff-options { min-width: 0; margin-right: auto; }
+      .dsh-handoff-options[open] { flex-basis: 100%; }
+      .dsh-handoff-options summary { justify-content: flex-start; width: fit-content; }
+      .dsh-handoff-options label, .dsh-handoff-prompt-head, .dsh-handoff-prompt-actions {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px;
+      }
       .dsh-handoff-mode-select {
-        min-height: 26px;
-        max-width: 190px;
-        padding: 0 6px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.14));
+        min-height: 28px; width: 58%; min-width: 0; padding: 0 6px;
+        border: 1px solid var(--handoff-line);
         border-radius: 7px;
         background: var(--dsw-alias-bg-layer-1, #fff);
         color: var(--dsw-alias-label-primary, #1a1a1a);
         font: inherit;
-        font-size: 11px;
-    }
-      .dsh-handoff-mode-hint { font-size: 10px; opacity: .75; }
-      .dsh-handoff-prompt {
-        margin-bottom: 10px;
-        padding: 9px 10px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1));
-        border-radius: 9px;
       }
-      .dsh-handoff-prompt-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .dsh-handoff-prompt-head strong { font-size: 11px; }
+      .dsh-handoff-prompt-head small { margin-left: auto; }
       .dsh-handoff-link {
-        padding: 0 2px;
+        padding: 4px 2px;
         border: 0;
         background: transparent;
-        color: var(--dsw-static-blue-500, #2563eb);
+        color: var(--dsw-alias-brand-primary, #2563eb);
         font: inherit;
-        font-size: 11px;
         cursor: pointer;
       }
       .dsh-handoff-link:hover { text-decoration: underline; }
-      .dsh-handoff-prompt-current {
-        margin: 4px 0 0;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.6));
-        font-size: 10px;
-        line-height: 1.5;
-      }
-      .dsh-handoff-prompt-editor { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; }
       .dsh-handoff-prompt-input {
+        display: block;
         width: 100%;
         box-sizing: border-box;
         min-height: 84px;
@@ -1210,42 +1014,17 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-bg-layer-1, #fff);
         color: var(--dsw-alias-label-primary, #1a1a1a);
         font: inherit;
-        font-size: 11px;
-        line-height: 1.5;
         resize: vertical;
       }
-      .dsh-handoff-prompt-input:focus-visible {
+      .dsh-handoff-pop :focus-visible {
         outline: 2px solid var(--dsw-static-blue-500, #2563eb);
         outline-offset: 1px;
       }
-      .dsh-handoff-prompt-hint {
-        margin: 0;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.55));
-        font-size: 10px;
-        line-height: 1.5;
-      }
-      .dsh-handoff-prompt-actions {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .dsh-handoff-flow {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 5px;
-        margin-bottom: 12px;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.65));
-        font-size: 11px;
-      }      .dsh-handoff-arrow { opacity: .5; }
-      .dsh-handoff-actions { display: flex; justify-content: flex-end; gap: 8px; }
       .dsh-handoff-button {
         min-height: 30px;
         padding: 0 12px;
         border-radius: 8px;
         font: inherit;
-        font-size: 12px;
         cursor: pointer;
       }
       .dsh-handoff-button:disabled { opacity: .5; cursor: default; }
@@ -1257,16 +1036,10 @@ window.__ModuleLoader__.load({
       .dsh-handoff-button-secondary:hover { background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.04)); }
       .dsh-handoff-button-primary {
         border: 1px solid transparent;
-        background: var(--dsw-alias-brand-primary);
-        color: var(--dsw-alias-bg-base);
+        background: var(--dsw-alias-brand-primary, #2563eb);
+        color: var(--dsw-alias-bg-base, #fff);
       }
       .dsh-handoff-button-primary:hover { filter: brightness(1.05); }
-      .dsh-handoff-note {
-        margin: 9px 0 0;
-        color: var(--dsw-alias-label-secondary, rgba(0,0,0,.5));
-        font-size: 10px;
-        line-height: 1.5;
-      }
     `
 
     return {

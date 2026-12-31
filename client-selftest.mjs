@@ -187,21 +187,37 @@ for (const [change, status] of [
 // Expanded popover (open=true, sent=false, preset=ptc).
 let draft
 stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
-const expanded = render({ inputActions: { setDraft: (value) => { draft = value }, submit() {} } })
-const expandedText = JSON.stringify(expanded)
-assert.match(expandedText, /确认新会话启动/)
-for (const value of ['轮数', '21', '步数', '520', '上下文占比', '62%', '上下文 Token 数', '162000', '累计输出 Token 数', '27000']) {
-  assert.ok(findByText(expanded, value), value)
+const expanded = render({
+  useProjection: () => ({ ...view, fillEnabled: true, fillStep: 1, fillThreshold: 20 }),
+  inputActions: { setDraft: (value) => { draft = value }, submit() {} },
+})
+const dialog = expanded.props.children.find(node => node?.props?.role === 'dialog')
+const groups = []
+// Only the summary of a closed disclosure is visible when the panel opens.
+const compact = JSON.stringify(dialog, (_, node) => {
+  if (node?.type !== 'details') return node
+  assert.ok(!node.props.open)
+  groups.push(node)
+  const summary = node.props.children[0]
+  assert.equal(summary.type, 'summary')
+  return summary
+})
+assert.equal(groups.length, 2)
+const [metrics, options] = groups
+for (const value of ['轮数', '21', '步数', '520', '上下文占比', '62%']) {
+  assert.ok(findByText(metrics.props.children[0], value), value)
 }
-assert.doesNotMatch(expandedText, /dsh-handoff-track|会话压力|必须交接|交接阈值/)
-assert.ok(findByText(expanded, '现在交接'))
-if (!expandedText.includes('dsh-handoff-pop')) throw new Error('expanded render missing popover')
-if (!expandedText.includes('dsh-handoff-metric')) throw new Error('expanded render missing metric rows')
-if (!expandedText.includes('dsh-handoff-actions')) throw new Error('expanded render missing actions')
-if (!expandedText.includes('dsh-handoff-mode-select')) throw new Error('expanded render missing mode picker')
-if (!expandedText.includes('下个会话模型')) throw new Error('expanded render missing model picker')
-if (!expandedText.includes('启用本会话插件')) throw new Error('expanded render missing session toggle')
-if (!expandedText.includes('当前设置不可写')) throw new Error('expanded render missing read-only toggle feedback')
+for (const value of ['上下文 Token 数', '162000', '累计输出 Token 数', '27000']) {
+  assert.ok(findByText(metrics, value), value)
+}
+assert.match(JSON.stringify(metrics), /不会触发交接/)
+assert.match(JSON.stringify(options), /下个会话模式.*下个会话模型.*交接提示词/)
+for (const value of ['自动交接已开启', '"aria-label":"关闭"', '"role":"switch"', '当前设置不可写', '会话填充 1 / 20', '交接选项', '现在交接']) {
+  assert.ok(compact.includes(value), value)
+}
+assert.match(compact, /启用本会话插件.*关闭.*脱敏/)
+assert.doesNotMatch(compact, /不会触发交接|本轮因输出 Token|上下文 Token 数|累计输出 Token 数|下个会话模式|下个会话模型|交接提示词/)
+assert.doesNotMatch(JSON.stringify(dialog), /确认新会话启动|稍后|dsh-handoff-track|会话压力|必须交接|交接阈值/)
 
 // The chosen mode must reach the draft prompt as an explicit agentPreset id.
 function findPrimary(node) {
@@ -369,6 +385,7 @@ const failure = render({
 })
 assert.ok(findByText(failure, '交接失败'))
 assert.ok(findByText(failure, '重试交接'))
+assert.doesNotMatch(JSON.stringify(failure), /交接选项/)
 assert.equal(findPrimary(failure).props.disabled, false)
 findPrimary(failure).props.onClick()
 assert.equal(retryDraft, '/handoff')
