@@ -2,7 +2,7 @@
  * Session Handoff — Client half.
  *
  * The composer button shows handoff status and read-only counts from the
- * Host projection. Only an explicit user action sends a request here.
+ * Host projection. Manual handoffs run /handoff without touching the composer.
  *
  * The panel and bundle settings share the Host's configuration form.
  */
@@ -42,8 +42,8 @@ window.__ModuleLoader__.load({
         language: '交接文档与续接指令语言',
         handoffDir: '交接目录',
         dirHint: '相对于会话工作目录，也可填写绝对路径。',
-        template: '「现在交接」提示词',
-        templateHint: '面板中为本设备设置的提示词优先。最多 4000 个字符。',
+        template: '续接指令模板',
+        templateHint: '仅在编辑时预填，在交接面板中确认并保存后才会使用。最多 4000 个字符。',
         manual: '仅手动交接',
         serverLimit: '自动交接已开启',
         serverLimitDesc: '本轮因输出 Token 达到上限而结束，或服务端因轮次用尽或上下文接近上限而要求新开会话时，自动交接。也可随时手动交接。',
@@ -128,11 +128,9 @@ window.__ModuleLoader__.load({
         modeInherit: '继承当前模式',
         modeBroken: '（不可用）',
         modeDefault: '默认',
-        modePrompt: '下个会话模式：{name}（agentPreset: "{id}"）。请在调用 session_handoff 时把 agentPreset 设为 "{id}"。',
         model: '下个会话模型',
         modelInherit: '继承当前模型',
         modelNone: '暂无可用模型',
-        modelPrompt: '下个会话模型：{model}。请在调用 session_handoff 时把 model 设为 "{model}"。',
         now: '现在交接',
         handoff: '交接中…',
         done: '已交接',
@@ -144,20 +142,19 @@ window.__ModuleLoader__.load({
         openSource: '打开原会话',
         openNew: '打开新会话',
         autoOpened: '已自动切换到新会话',
-        sent: '已发送交接指令',
         noData: '等待会话数据…',
         open: '查看',
         close: '关闭',
         aria: '会话交接状态',
-        unavailable: '当前会话不可输入，无法发起交接。',
-        handoffPrompt: '请执行会话交接（上下文 {pct}，{turn} 轮，{step} 步）：先安全结束当前工作，写一份完整交接文档并调用 session_handoff 开启新会话。',
-        promptTitle: '交接提示词',
+        unavailable: '当前会话无法执行 /handoff 命令。',
+        commandError: '无法确认 /handoff 是否已执行。请检查会话状态后再试。',
+        invalidSelection: '所选模式或模型不可用，请重新选择。',
+        promptTitle: '续接指令',
         promptEdit: '编辑',
         promptCollapse: '收起',
-        promptHint: '可用占位符：{pct} 上下文占比、{turn} 轮数、{step} 步数。留空则用默认文案。',
-        promptSourceDefault: '内置默认',
+        promptHint: '保存后交给新会话执行，无需再要求交接。支持 {level}、{pct}、{turn}、{step}。留空不附加指令。',
+        promptSourceDefault: '不附加',
         promptSourceCustom: '本机自定义',
-        promptSourceConfig: '插件配置',
         promptSave: '保存',
         promptReset: '恢复默认',
       },
@@ -172,8 +169,8 @@ window.__ModuleLoader__.load({
         language: 'Document and continuation language',
         handoffDir: 'Handoff directory',
         dirHint: 'Relative to the session working directory, or an absolute path.',
-        template: 'Hand off now instruction',
-        templateHint: 'A device-specific instruction in the panel takes priority. Up to 4,000 characters.',
+        template: 'Continuation template',
+        templateHint: 'Prefills the editor only. Review and save in the handoff panel to use it. Up to 4,000 characters.',
         manual: 'Manual handoff only',
         serverLimit: 'Automatic handoff enabled',
         serverLimitDesc: 'Handoff starts when a turn ends at the output token limit or the server requires a new session because turns ran out or the context limit is near. You can also hand off manually at any time.',
@@ -259,11 +256,9 @@ window.__ModuleLoader__.load({
         modeInherit: 'Inherit current mode',
         modeBroken: ' (unavailable)',
         modeDefault: 'default',
-        modePrompt: 'Next session mode: {name} (agentPreset: "{id}"). When calling session_handoff, set agentPreset to "{id}".',
         model: 'Next session model',
         modelInherit: 'Inherit current model',
         modelNone: 'No models available',
-        modelPrompt: 'Next session model: {model}. When calling session_handoff, set model to "{model}".',
         now: 'Hand off now',
         handoff: 'Handing off…',
         done: 'Handed off',
@@ -275,20 +270,19 @@ window.__ModuleLoader__.load({
         openSource: 'Open source session',
         openNew: 'Open new session',
         autoOpened: 'Switched to the new session',
-        sent: 'Handoff request sent',
         noData: 'Waiting for session data…',
         open: 'Details',
         close: 'Close',
         aria: 'Session handoff status',
-        unavailable: 'This session cannot accept input right now.',
-        handoffPrompt: 'Please hand off this session (context {pct}, {turn} turns, {step} steps). Safely wrap up the current work, write a complete handoff, and call session_handoff to open a fresh session.',
-        promptTitle: 'Handoff instruction',
+        unavailable: 'The /handoff command is unavailable in this session.',
+        commandError: 'Could not confirm /handoff execution. Check the session before retrying.',
+        invalidSelection: 'The chosen mode or model is unavailable. Please select again.',
+        promptTitle: 'Continuation instruction',
         promptEdit: 'Edit',
         promptCollapse: 'Close',
-        promptHint: 'Placeholders: {pct} context usage, {turn} turns, {step} steps. Leave empty to use the default.',
-        promptSourceDefault: 'Built-in',
+        promptHint: 'Saved instructions go to the new session. Do not request another handoff. Supports {level}, {pct}, {turn}, {step}. Leave blank for none.',
+        promptSourceDefault: 'None',
         promptSourceCustom: 'Custom on this device',
-        promptSourceConfig: 'Plugin settings',
         promptSave: 'Save',
         promptReset: 'Reset',
       },
@@ -450,18 +444,16 @@ window.__ModuleLoader__.load({
     // into the new one again (the component remounts when the view changes).
     const autoOpenedSessions = new Set()
 
-    // The customised "hand off now" instruction is a Client-side preference, so
-    // it lives in this browser rather than in the Host config. A Host config
-    // value (`handoffPrompt`) still acts as the default every device starts
-    // from; saving an empty editor clears the local override.
-    const PROMPT_STORAGE_KEY = 'dsh-handoff-session.handoffPrompt'
+    // Legacy prompts asked the source to hand off. Never run them in the new
+    // session unless the user has reviewed and saved a continuation instruction.
+    const PROMPT_STORAGE_KEY = 'dsh-handoff-session.continuationPrompt'
     const PROMPT_MAX_CHARS = 4000
 
-    function readStoredPrompt() {
+    function readStoredPrompt(key = PROMPT_STORAGE_KEY) {
       try {
         const api = globalThis.localStorage
         if (api === undefined || api === null) return ''
-        const value = api.getItem(PROMPT_STORAGE_KEY)
+        const value = api.getItem(key)
         return typeof value === 'string' ? value : ''
       } catch {
         return ''
@@ -521,7 +513,7 @@ window.__ModuleLoader__.load({
     }
 
     function HandoffStrip(props) {
-      const { useProjection, inputActions, sessionId, t, getUiWorkspace, getSessions, form } = props
+      const { useProjection, sessionId, t, getUiWorkspace, getSessions, form } = props
       const view = useProjection(PROJECTION_KEY)
       const inputReady = props.useInput?.(state => state?.phase === 'plain' && state.draft === ''
         && Array.isArray(state.occurrences) && state.occurrences.length === 0
@@ -535,7 +527,7 @@ window.__ModuleLoader__.load({
       const sessionEnabled = !disabledSessionIds?.includes(String(sessionId))
       const toggleReady = !!disabledSessionIds && settings.writable === true && typeof form?.mutate === 'function'
       const [open, setOpen] = React.useState(false)
-      const [sent, setSent] = React.useState(false)
+      const [commandBusy, setCommandBusy] = React.useState(false)
       const [preset, setPreset] = React.useState('')
       const [model, setModel] = React.useState('')
       const [editing, setEditing] = React.useState(false)
@@ -543,6 +535,7 @@ window.__ModuleLoader__.load({
       const [customPrompt, setCustomPrompt] = React.useState(readStoredPrompt())
       const [toggleBusy, setToggleBusy] = React.useState(false)
       const [toggleStatus, setToggleStatus] = React.useState('')
+      const [commandError, setCommandError] = React.useState('')
       const rootRef = React.useRef(null)
       const toggleRef = React.useRef(null)
       const panelId = `dsh-handoff-panel-${String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '-')}`
@@ -611,16 +604,6 @@ window.__ModuleLoader__.load({
         if (open) toggleRef.current?.focus?.()
       }, [open])
 
-      React.useEffect(() => {
-        if (!sent) return
-        if (view?.handoffPending || view?.handoffFailed || view?.handoffSucceeded) {
-          setSent(false)
-          return
-        }
-        const timer = setTimeout(() => setSent(false), 8000)
-        return () => clearTimeout(timer)
-      }, [sent, view?.handoffPending, view?.handoffFailed, view?.handoffSucceeded])
-
       const serverOnly = view?.autoHandoff === true && view.fillScope === 'main'
       const failed = view?.handoffFailed === true && !view.handoffPending && !view.handoffSucceeded
       const ratio = Number(view?.ratio) || 0
@@ -633,7 +616,7 @@ window.__ModuleLoader__.load({
         ? view.models.filter((row) => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.id !== '')
         : []
       const succeeded = view?.handoffSucceeded === true
-      const pending = view?.handoffPending === true || (sent && !failed && !succeeded)
+      const pending = view?.handoffPending === true || commandBusy
       const waiting = view == null
       const status = waiting ? 'loading' : !sessionEnabled ? 'disabled' : succeeded ? 'done'
         : pending ? 'pending' : failed ? 'failed' : serverOnly ? 'server' : 'manual'
@@ -643,9 +626,11 @@ window.__ModuleLoader__.load({
         : pending ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)'
       const linkedId = view?.newSessionId || (failed && view?.previousSessionId)
       const canOpen = sessionEnabled && (succeeded || failed || pending) && typeof linkedId === 'string' && linkedId !== ''
-      const inputWarning = !inputActions ? t('unavailable') : inputReady === true ? undefined
-        : t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
-      const canRequestHandoff = sessionEnabled && !!inputActions && inputReady === true && !succeeded && !pending
+      const session = getSessions()?.binding?.(sessionId)?.session
+      const commandReady = typeof session?.command === 'function' && view?.fillScope !== 'subagent'
+      const inputWarning = inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
+        : !commandReady ? t('unavailable') : undefined
+      const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !succeeded && !pending
       const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
       const workerWait = pending && view?.workerWait
       const confirmation = view?.handoffConfirmation
@@ -677,22 +662,11 @@ window.__ModuleLoader__.load({
         }
       }, [disabledSessionIds, form, sessionEnabled, sessionId, settings, toggleBusy, toggleReady])
 
-      // Prompt resolution order: this device's saved edit, then the Host config
-      // (`handoffPrompt` on the projection), then the built-in wording.
-      const configuredPrompt = typeof view?.handoffPrompt === 'string' ? view.handoffPrompt.trim() : ''
-      const builtinPrompt = t('handoffPrompt')
-      const defaultPrompt = configuredPrompt !== '' ? configuredPrompt : builtinPrompt
-      const activePrompt = customPrompt.trim() !== '' ? customPrompt : defaultPrompt
-      const promptSource = customPrompt.trim() !== ''
-        ? t('promptSourceCustom')
-        : configuredPrompt !== ''
-          ? t('promptSourceConfig')
-          : t('promptSourceDefault')
-
-      const beginEditPrompt = React.useCallback(() => {
-        setDraftPrompt(activePrompt)
+      function beginEditPrompt() {
+        const template = typeof view?.handoffPrompt === 'string' ? view.handoffPrompt.trim() : ''
+        setDraftPrompt(customPrompt || readStoredPrompt('dsh-handoff-session.handoffPrompt') || template)
         setEditing(true)
-      }, [activePrompt])
+      }
 
       const savePrompt = React.useCallback(() => {
         const next = draftPrompt.trim().slice(0, PROMPT_MAX_CHARS)
@@ -704,29 +678,40 @@ window.__ModuleLoader__.load({
       const resetPrompt = React.useCallback(() => {
         setCustomPrompt('')
         writeStoredPrompt('')
-        setDraftPrompt(defaultPrompt)
-      }, [defaultPrompt])
+        setDraftPrompt('')
+      }, [])
 
-      const requestHandoff = React.useCallback(() => {
+      async function requestHandoff() {
         if (!canRequestHandoff) return
-        let prompt = activePrompt
-          .replaceAll('{pct}', pct(ratio))
-          .replaceAll('{turn}', String(turn))
-          .replaceAll('{step}', String(step))
-          .replaceAll('{level}', statusLabel)
-        const chosen = presets.find((row) => row.id === preset)
-        if (chosen !== undefined && chosen.broken !== true) {
-          prompt += `\n\n${t('modePrompt').replace('{name}', chosen.name ?? chosen.id).replaceAll('{id}', chosen.id)}`
+        let line = '/handoff'
+        if (!failed) {
+          const validPreset = !preset || (!/\s/.test(preset) && presets.some(row => row.id === preset && !row.broken))
+          const validModel = !model || (/^[^/\s]+\/\S+$/.test(model) && models.some(row => row.id === model))
+          if (!validPreset || !validModel) {
+            setCommandError('invalidSelection')
+            return
+          }
+          if (preset) line += ` --preset=${preset}`
+          if (model) line += ` ${model}`
+          if (customPrompt) line += ' -- ' + customPrompt
+            .replaceAll('{pct}', pct(ratio))
+            .replaceAll('{turn}', String(turn))
+            .replaceAll('{step}', String(step))
+            .replaceAll('{level}', statusLabel)
         }
-        const chosenModel = models.find((row) => row.id === model)
-        if (chosenModel !== undefined) {
-          prompt += `\n\n${t('modelPrompt').replaceAll('{model}', chosenModel.id)}`
+        setCommandBusy(true)
+        setCommandError('')
+        try {
+          const result = await session.command(line)
+          if (!result.ok) setCommandError('commandError')
+          else if (!result.value.matched) setCommandError('unavailable')
+          else setOpen(false)
+        } catch {
+          setCommandError('commandError')
+        } finally {
+          setCommandBusy(false)
         }
-        inputActions.setDraft(failed ? '/handoff' : prompt)
-        inputActions.submit()
-        setSent(true)
-        setOpen(false)
-      }, [activePrompt, canRequestHandoff, failed, inputActions, model, models, preset, presets, ratio, statusLabel, step, t, turn])
+      }
 
       const openNewSession = React.useCallback(() => {
         const id = linkedId
@@ -793,13 +778,13 @@ window.__ModuleLoader__.load({
                     h('option', { value: '' }, t('modelInherit')),
                     ...models.map(row => h('option', { key: row.id, value: row.id }, `${row.providerName ?? row.provider} · ${row.name ?? row.model}`)))),
                 h('div', { className: 'dsh-handoff-prompt-head' },
-                  t('promptTitle'), !editing && h('small', null, promptSource),
+                  t('promptTitle'), !editing && h('small', null, t(customPrompt ? 'promptSourceCustom' : 'promptSourceDefault')),
                   h('button', { type: 'button', className: 'dsh-handoff-link', 'aria-expanded': editing,
                     onClick: editing ? () => setEditing(false) : beginEditPrompt }, editing ? t('promptCollapse') : t('promptEdit'))),
                 editing && h('div', { className: 'dsh-handoff-prompt-editor' },
                   h('textarea', {
                     className: 'dsh-handoff-prompt-input', value: draftPrompt, rows: 4, maxLength: PROMPT_MAX_CHARS,
-                    placeholder: defaultPrompt, 'aria-label': t('promptTitle'), onChange: e => setDraftPrompt(e.target.value),
+                    'aria-label': t('promptTitle'), onChange: e => setDraftPrompt(e.target.value),
                   }),
                   h('p', null, t('promptHint')),
                   h('div', { className: 'dsh-handoff-prompt-actions' },
@@ -811,6 +796,7 @@ window.__ModuleLoader__.load({
                 disabled: !canOpen && !canRequestHandoff, title: canOpen ? undefined : inputWarning,
               }, canOpen ? openLabel : succeeded ? t('done') : pending ? t('handoff') : failed ? t('retry') : t('now'))),
             !canOpen && inputWarning && h('p', { role: 'status' }, inputWarning),
+            !canOpen && commandError && h('p', { role: 'alert' }, t(commandError)),
           ),
         h(
           'button',

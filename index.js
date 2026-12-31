@@ -2388,10 +2388,10 @@ export async function apply(ctx, rawConfig) {
       const register = (language) => commands.register({
         name: 'handoff',
         description: language === 'en'
-          ? 'Hand off this Session into a fresh Session now; optional provider/model and continuation instruction'
-          : '立即把当前会话交接给新会话；可带新会话模型 provider/model 和续接指令',
+          ? 'Hand off to a fresh Session now; optional preset, provider/model and continuation instruction'
+          : '立即交接到新会话；可指定模式、模型 provider/model 和续接指令',
         input: {
-          hint: language === 'en' ? '[provider/model] [--] [instruction]' : '[provider/model] [--] [续接指令]',
+          hint: `[--preset=<id>] [provider/model] [--] [${language === 'en' ? 'instruction' : '续接指令'}]`,
         },
         handler: async ({ agent, rawInput, signal }) => {
           try {
@@ -2402,7 +2402,9 @@ export async function apply(ctx, rawConfig) {
             if (isChildSession(session)) {
               throw new Error('/handoff is only available in a top-level Session, not in a subagent Session')
             }
-            const trimmed = String(rawInput ?? '').trim()
+            let trimmed = String(rawInput ?? '').trim()
+            const preset = /^--preset=(\S+)\s*/.exec(trimmed)
+            if (preset) trimmed = trimmed.slice(preset[0].length)
             const first = trimmed.split(/\s+/, 1)[0]
             const choice = parseModelChoice(first)
             const model = choice && serviceOf(ctx, 'llm')?.listProviders?.()?.some(p => p.id === choice.provider)
@@ -2419,6 +2421,7 @@ export async function apply(ctx, rawConfig) {
             const args = {
               summary: summaryParts.join(' '),
               nextPrompt: instruction || (en ? 'No additional instruction provided.' : '未提供额外指令。'),
+              ...(preset ? { agentPreset: preset[1] } : {}),
               ...(model ? { model } : {}),
             }
             const result = await runHandoff(agent, args, { signal, agent, concludeTurn: () => {} })

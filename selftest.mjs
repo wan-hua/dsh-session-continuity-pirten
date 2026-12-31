@@ -1026,7 +1026,7 @@ delete ctx.sessionController.selectModel
   const guard = toolGuards.at(-1)
   assert.equal(guard({ agent: { session }, name: 'bash' }), undefined, 'local counts never gate ordinary tools')
   assert.equal(guard({ agent: { session }, name: 'session_handoff' }), undefined, 'the manual handoff tool remains available')
-  assert.match(command.input.hint, /instruction/)
+  assert.match(command.input.hint, /--preset=<id>.*instruction/)
   const savedManualCounters = { turn: state.turn, step: state.step, contextWindow: state.contextWindow, lastInputTokens: state.lastInputTokens, outputTokens: state.outputTokens }
   Object.assign(state, { turn: 1000, step: 10000, contextWindow: 1000000, lastInputTokens: 900000, outputTokens: 100000 })
   const manual = await tool.execute(
@@ -1076,7 +1076,7 @@ delete ctx.sessionController.selectModel
   assert.doesNotMatch(promptedRequest.content[0].text, /timeline_pull|timeline_read/)
   assert.doesNotMatch(promptedRequest.content[0].text, /全部完成|转录已关闭/)
   updateSettings(defaults)
-  assert.match(command.input.hint, /续接指令/)
+  assert.match(command.input.hint, /--preset=<id>.*续接指令/)
 }
 
 // Manual /handoff remains available without any local trigger settings.
@@ -1114,8 +1114,11 @@ const subagentCommand = await command.handler({
 assert.equal(subagentCommand.kind, 'error')
 assert.match(subagentCommand.text, /subagent/)
 
-// Only registered providers start a model token. A standalone -- ends model parsing.
-for (const [rawInput, instruction, expected] of [
+// Only a leading preset and a registered model are options. A standalone -- ends parsing.
+for (const [rawInput, instruction, expected, preset = 'desktop'] of [
+  ['--preset=ptc', '未提供额外指令。', undefined, 'ptc'],
+  [' --preset=ptc deepseek/deepseek-chat -- 继续检查', '继续检查', route, 'ptc'],
+  ['-- --preset=ptc deepseek/deepseek-chat', '--preset=ptc deepseek/deepseek-chat'],
   ['src/main.js 继续检查', 'src/main.js 继续检查'],
   ['-- deepseek/notes.md keep -- literal', 'deepseek/notes.md keep -- literal'],
   ['deepseek/deepseek-chat -- src/main.js', 'src/main.js', route],
@@ -1124,6 +1127,7 @@ for (const [rawInput, instruction, expected] of [
   const agent = { session: { ...session2, id: `command-${createdCount}` }, status: 'idle' }
   const reply = await command.handler({ agent, rawInput, signal: new AbortController().signal })
   assert.equal(reply.kind, 'success', reply.text)
+  assert.equal(createdRequest.agentPreset, preset, rawInput)
   assert.deepEqual(modelAtPrompt, expected)
   assert.ok(promptedRequest.content[0].text.includes(`继续指令: ${instruction}`), rawInput)
   assert.deepEqual(archives.splice(0), [[agent.session.id]])

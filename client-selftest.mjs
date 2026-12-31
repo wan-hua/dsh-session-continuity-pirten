@@ -17,6 +17,7 @@ const source = readFileSync(join(here, 'client.js'), 'utf8')
 
 let loaded
 const stateQueue = []
+const updates = []
 const store = new Map()
 globalThis.localStorage = {
   getItem(key) {
@@ -44,7 +45,7 @@ const React = {
   },
   useState(initial) {
     const forced = stateQueue.shift()
-    return [forced === undefined ? initial : forced, () => {}]
+    return [forced === undefined ? initial : forced, value => { updates.push(value) }]
   },
   useEffect() {},
   useSyncExternalStore(_, read) { return read() },
@@ -82,8 +83,20 @@ if (!Array.isArray(moduleFace.inject) || !moduleFace.inject.includes('slots')) {
 
 let registration
 const disposed = []
+const commands = []
+const matched = () => ({ ok: true, value: { matched: true } })
+let commandResult = matched
+let composerWrites = 0
 const ctx = {
   logger: { warn() {}, error() {} },
+  sessions: {
+    binding(id) {
+      return { session: { async command(line) {
+        commands.push([id, line])
+        return commandResult()
+      } } }
+    },
+  },
   effect(fn) {
     disposed.push(fn())
     return () => {}
@@ -139,7 +152,7 @@ function render(props) {
     sessionId: 'session-test',
     useProjection: () => view,
     useInput: select => select({ phase: 'plain', draft: '', occurrences: [], attachmentIds: [] }),
-    inputActions: { setDraft() {}, submit() {} },
+    inputActions: { setDraft() { composerWrites++ }, submit() { composerWrites++ } },
     ...props,
   })
 }
@@ -184,12 +197,10 @@ for (const [change, status] of [
   assert.equal(findBar(panel).props['data-status'], status)
 }
 
-// Expanded popover (open=true, sent=false, preset=ptc).
-let draft
+// Expanded popover with a preset and model selected.
 stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
 const expanded = render({
   useProjection: () => ({ ...view, fillEnabled: true, fillStep: 1, fillThreshold: 20 }),
-  inputActions: { setDraft: (value) => { draft = value }, submit() {} },
 })
 const dialog = expanded.props.children.find(node => node?.props?.role === 'dialog')
 const groups = []
@@ -211,15 +222,14 @@ for (const value of ['上下文 Token 数', '162000', '累计输出 Token 数', 
   assert.ok(findByText(metrics, value), value)
 }
 assert.match(JSON.stringify(metrics), /不会触发交接/)
-assert.match(JSON.stringify(options), /下个会话模式.*下个会话模型.*交接提示词/)
+assert.match(JSON.stringify(options), /下个会话模式.*下个会话模型.*续接指令/)
 for (const value of ['自动交接已开启', '"aria-label":"关闭"', '"role":"switch"', '当前设置不可写', '会话填充 1 / 20', '交接选项', '现在交接']) {
   assert.ok(compact.includes(value), value)
 }
 assert.match(compact, /启用本会话插件.*关闭.*脱敏/)
-assert.doesNotMatch(compact, /不会触发交接|本轮因输出 Token|上下文 Token 数|累计输出 Token 数|下个会话模式|下个会话模型|交接提示词/)
+assert.doesNotMatch(compact, /不会触发交接|本轮因输出 Token|上下文 Token 数|累计输出 Token 数|下个会话模式|下个会话模型|续接指令/)
 assert.doesNotMatch(JSON.stringify(dialog), /确认新会话启动|稍后|dsh-handoff-track|会话压力|必须交接|交接阈值/)
 
-// The chosen mode must reach the draft prompt as an explicit agentPreset id.
 function findPrimary(node) {
   if (node === null || typeof node !== 'object') return undefined
   if (typeof node.props?.className === 'string' && node.props.className.includes('dsh-handoff-button-primary')) return node
@@ -230,15 +240,15 @@ function findPrimary(node) {
   }
   return undefined
 }
-const primary = findPrimary(expanded)
-if (primary === undefined) throw new Error('missing primary action')
-primary.props.onClick()
-if (typeof draft !== 'string' || !draft.includes('agentPreset: "ptc"')) {
-  throw new Error(`handoff draft did not carry the chosen preset: ${String(draft)}`)
+async function expectCommand(panel, line) {
+  const action = findPrimary(panel)
+  assert.equal(action.props.disabled, false)
+  updates.length = 0
+  await action.props.onClick()
+  assert.deepEqual(commands.splice(0), [[panel.props['data-session-id'], line]])
+  assert.equal(composerWrites, 0, 'a command must never write to or submit the composer')
 }
-if (!draft.includes('把 model 设为 "deepseek/deepseek-chat"')) {
-  throw new Error(`handoff draft did not carry the chosen model: ${String(draft)}`)
-}
+await expectCommand(expanded, '/handoff --preset=ptc deepseek/deepseek-chat')
 
 // The session toggle persists only the current Session id and leaves another
 // Session enabled by default.
@@ -331,17 +341,14 @@ for (const input of [
   { phase: 'submitting', draft: '/handoff', occurrences: [], attachmentIds: [] },
   { phase: 'sending', draft: '', occurrences: [], attachmentIds: [] },
 ]) {
-  let writes = 0
   stateQueue.push(true)
-  const guarded = render({
-    useInput: select => select(input),
-    inputActions: { setDraft() { writes++ }, submit() { writes++ } },
-  })
+  const guarded = render({ useInput: select => select(input) })
   const action = findPrimary(guarded)
   assert.equal(action.props.disabled, true)
   assert.match(JSON.stringify(guarded), /先发送或处理当前草稿/)
-  action.props.onClick()
-  assert.equal(writes, 0, 'blocked handoff must leave the editor and attachments untouched')
+  await action.props.onClick()
+  assert.equal(commands.length, 0)
+  assert.equal(composerWrites, 0, 'blocked handoff must leave the editor and attachments untouched')
 }
 stateQueue.push(true)
 const unavailableInput = render({ useInput: undefined })
@@ -366,54 +373,75 @@ assert.ok(findByText(missing, '162000'))
 assert.ok(findByText(missing, '—'))
 
 stateQueue.push(true)
-let submitted = false
-const manual = render({
-  useProjection: () => ({ ...view, autoHandoff: false }),
-  inputActions: { setDraft(value) { assert.match(value, /请执行会话交接/) }, submit() { submitted = true } },
-})
+const manual = render({ sessionId: 'manual', useProjection: () => ({ ...view, autoHandoff: false }) })
 assert.ok(findByText(manual, '仅手动交接'))
 assert.ok(findByText(manual, '现在交接'))
-assert.equal(findPrimary(manual).props.disabled, false)
-findPrimary(manual).props.onClick()
-assert.equal(submitted, true)
+await expectCommand(manual, '/handoff')
 
-stateQueue.push(true, true)
-let retryDraft, retries = 0
-const failure = render({
-  useProjection: () => ({ ...view, handoffFailed: true }),
-  inputActions: { setDraft(value) { retryDraft = value }, submit() { retries++ } },
-})
+for (const [busy, fillScope] of [[true, 'main'], [false, 'subagent']]) {
+  stateQueue.push(true, busy)
+  const action = findPrimary(render({ useProjection: () => ({ ...view, fillScope }) }))
+  assert.equal(action.props.disabled, true)
+  await action.props.onClick()
+  assert.equal(commands.length, 0)
+}
+
+// A missing binding or failed command must never fall back to an ordinary message.
+const sessions = ctx.sessions
+delete ctx.sessions
+stateQueue.push(true)
+const unavailableCommand = findPrimary(render({}))
+assert.equal(unavailableCommand.props.disabled, true)
+await unavailableCommand.props.onClick()
+assert.equal(composerWrites, 0)
+ctx.sessions = sessions
+for (const [outcome, error] of [
+  [() => ({ ok: true, value: { matched: false } }), 'unavailable'],
+  [() => ({ ok: false, error: { message: 'rejected' } }), 'commandError'],
+  [() => { throw new Error('offline') }, 'commandError'],
+]) {
+  commandResult = outcome
+  stateQueue.push(true)
+  await expectCommand(render({}), '/handoff')
+  assert.ok(updates.includes(error))
+}
+commandResult = matched
+for (const [preset, model] of [['retired', ''], ['', 'unknown/model']]) {
+  stateQueue.push(true, false, preset, model)
+  updates.length = 0
+  await findPrimary(render({})).props.onClick()
+  assert.ok(updates.includes('invalidSelection'))
+  assert.equal(commands.length, 0, 'stale choices must not silently fall back to inheritance')
+}
+
+const PROMPT_KEY = 'dsh-handoff-session.continuationPrompt'
+store.set(PROMPT_KEY, '自定义：等级 {level}，上下文 {pct}，第 {turn} 轮第 {step} 步')
+stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
+const failure = render({ useProjection: () => ({ ...view, handoffFailed: true }) })
 assert.ok(findByText(failure, '交接失败'))
 assert.ok(findByText(failure, '重试交接'))
 assert.doesNotMatch(JSON.stringify(failure), /交接选项/)
-assert.equal(findPrimary(failure).props.disabled, false)
-findPrimary(failure).props.onClick()
-assert.equal(retryDraft, '/handoff')
-assert.equal(retries, 1)
+await expectCommand(failure, '/handoff')
 
-// The handoff instruction itself is customisable. A saved edit on this device
-// wins over the built-in wording and over the Host config.
-const PROMPT_KEY = 'dsh-handoff-session.handoffPrompt'
-store.set(PROMPT_KEY, '自定义：等级 {level}，上下文 {pct}，第 {turn} 轮第 {step} 步')
-let customDraft
-stateQueue.push(true, false, '', '')
-const customExpanded = render({ inputActions: { setDraft: (value) => { customDraft = value }, submit() {} } })
-findPrimary(customExpanded).props.onClick()
-if (typeof customDraft !== 'string' || !customDraft.startsWith('自定义：等级 自动交接已开启，上下文 62%，第 21 轮第 520 步')) {
-  throw new Error(`custom prompt was not used: ${String(customDraft)}`)
-}
+stateQueue.push(true)
+await expectCommand(render({ inputActions: undefined }), '/handoff -- 自定义：等级 自动交接已开启，上下文 62%，第 21 轮第 520 步')
+store.set(PROMPT_KEY, 'deepseek/notes.md\n--preset=literal')
+stateQueue.push(true, false, 'ptc', 'deepseek/deepseek-chat')
+await expectCommand(render({}), '/handoff --preset=ptc deepseek/deepseek-chat -- deepseek/notes.md\n--preset=literal')
 store.delete(PROMPT_KEY)
 
-// Without a saved edit the Host config wording is used, still with placeholders.
-let configDraft
-stateQueue.push(true, false, '', '')
-const configExpanded = render({
-  useProjection: () => ({ ...view, handoffPrompt: 'CFG {pct} / {turn}' }),
-  inputActions: { setDraft: (value) => { configDraft = value }, submit() {} },
-})
-findPrimary(configExpanded).props.onClick()
-if (typeof configDraft !== 'string' || !configDraft.startsWith('CFG 62% / 21')) {
-  throw new Error(`configured prompt was not used: ${String(configDraft)}`)
+// Old templates may ask the source model to hand off. Only prefill the editor.
+const legacyKey = 'dsh-handoff-session.handoffPrompt'
+for (const local of ['请调用 session_handoff', '']) {
+  if (local) store.set(legacyKey, local)
+  const handoffPrompt = 'CFG {pct} / {turn}'
+  stateQueue.push(true)
+  const legacy = render({ useProjection: () => ({ ...view, handoffPrompt }) })
+  await expectCommand(legacy, '/handoff')
+  updates.length = 0
+  findByText(legacy, '编辑').props.onClick()
+  assert.ok(updates.includes(local || handoffPrompt))
+  store.delete(legacyKey)
 }
 
 // The editor renders a textarea, and Save writes the wording to this device.
