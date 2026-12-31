@@ -13,6 +13,8 @@ const text = text => [{ type: 'text', text }]
 const user = (id, value) => ({ id, source: { kind: 'user', rpcId: id }, role: 'user', content: text(value) })
 const failure = { status: 400, code: 'INVALID_REQUEST',
   message: 'This session has reached its limit of 17 turns. Start a new session to continue.' }
+const turnsFailure = { status: 400, code: 'INVALID_REQUEST',
+  message: 'pirten API error (400): {"code":"invalid_request_error","message":"This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.","type":"invalid_request_error"}' }
 const contextFailure = { code: 'PI_AI_ERROR',
   message: 'pirten API error (400): {"code":"invalid_request_error","message":"This session is approaching the context limit of 250K. Start a new session to continue. Completed turns will still count toward your pass rate.","type":"invalid_request_error"}' }
 const titleUpdate = { source: { kind: 'provider', provider: 'session-title-all-prompts-llm' }, title: 'Updated', messageSeqs: [2] }
@@ -239,6 +241,16 @@ try {
       assert.match(prompts[0].content[0].text, /Verified worker outcome/)
     })
   }
+  await check('new-turn-limit', async ({ root, state, limit, prompts, archived }) => {
+    startInventory(root)
+    await limit(root, turnsFailure)
+    assert.equal(state.retry, 0)
+    root.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: turnsFailure } })
+    await wait(() => phase(root) === 'succeeded', root)
+    assert.equal(state.creates, 1)
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(archived, [root.id])
+  })
   await check('worker-progress', async ({ root, ctx, state, limit, emit, view, prompts }) => {
     const waiters = Promise.withResolvers()
     let settled = false

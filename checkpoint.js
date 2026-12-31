@@ -32,8 +32,13 @@ export function sessionLimit(reason) {
   if (body?.code && body.code !== 'invalid_request_error' && body.code !== 'INVALID_REQUEST') return
   if (typeof message !== 'string') return
   message = message.trim()
-  const turns = /^This session has reached its limit of ([1-9]\d*) turns?[.!]\s+Start a new session to continue[.!](?:\s+Completed turns are unaffected\.)?$/i.exec(message)
-  if (turns && Number.isSafeInteger(Number(turns[1]))) return { turns: Number(turns[1]) }
+  const turns = /^This session has reached its limit of ([1-9]\d*) (?:assistant )?turns?[.!]\s+(?:Tool use can add turns\.\s+)?Start a new session to continue[.!]/i.exec(message)
+  if (turns) {
+    const note = message.slice(turns[0].length)
+    if (note && !/^\s+(?:Completed turns are unaffected\.|This request is not scored\.\s+Earlier records keep their own verdicts\.)$/i.test(note)) return
+    const count = Number(turns[1])
+    if (Number.isSafeInteger(count)) return { turns: count }
+  }
   const context = /^This session is approaching the context limit of ([1-9]\d*)K[.!]\s+Start a new session to continue[.!](?:\s+Completed turns will still count toward your pass rate\.)?$/i.exec(message)
   if (context && Number.isSafeInteger(Number(context[1]))) return { contextLimit: context[1] + 'K' }
 }
