@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({
         autoOpenNewSession: '自动切换到新会话',
         openHint: '确认新会话已开始续接后自动打开，包括使用 /handoff 时。',
         autoArchiveOldSession: '交接后自动归档旧会话',
-        archiveHint: '新会话就绪后尝试归档。旧会话仍有待处理输入时不会归档。',
+        archiveHint: '新会话就绪且后台回传完成后尝试归档。旧会话仍有待处理输入时不会归档。',
         language: '交接文档与新会话引导语言',
         handoffDir: '交接目录',
         dirHint: '相对于会话工作目录，也可填写绝对路径。',
@@ -72,7 +72,7 @@ window.__ModuleLoader__.load({
         outputTokens: '累计输出 Token 数',
         fillGroup: '会话填充',
         sessionFillEnabled: '回复后补齐步数',
-        fillHint: '主会话和本地子代理分别计步。没有工具调用的文本回复（包括反问）结束后，步数不足时自动补齐，必要时开启下一轮。每补一步都会额外请求模型，增加等待时间和 Token 用量，也可能增加费用。可随时停止。',
+        fillHint: '主会话和本地子代理分别计步。纯文本回复后，步数不足时只读项目文档，读完即停。摘录会进入会话历史，可能发送给模型。每步都会额外请求模型，增加等待时间和 Token 用量，也可能增加费用。可随时停止。',
         sessionFillThreshold: '会话最低步数',
         badFillThreshold: '会话最低步数必须是 1 到 100 之间的整数。',
         fillProgress: '本会话累计步数 / 最低步数',
@@ -98,8 +98,20 @@ window.__ModuleLoader__.load({
         toolOutputHint: '关闭后，转录仍会记录工具调用参数。',
         transcriptReasoning: '包含推理内容',
         subagentGroup: '子智能体',
+        limitWorkerMode: '自动达限交接策略',
+        wait: '等待子代理完成后交接',
+        background: '先交接，子代理后台继续',
+        limitWorkerHint: '后台模式让新会话先接手，原会话保留本地子代理并转交结果。无法确认运行状态时仍会等待。',
+        upstreamWorkers: '原会话子代理',
+        upstreamTasks: '原会话共享任务',
+        upstreamRunning: '后台交接中',
+        upstreamBlocked: '后台回传需核实',
+        upstreamDelivered: '后台结果已送达',
+        upstreamUnavailable: '原会话状态不可用',
+        upstreamBoardError: '原任务板状态不可用',
+        source: '原会话',
         subagents: '子代理快照',
-        subagentsHint: '普通手动交接按此设置处理。达限交接会等待在途任务结束，不请求打断。',
+        subagentsHint: '仅普通手动交接可请求打断。关闭快照不会关闭达限交接的结果回传。',
         off: '不记录快照',
         keep: '只记录，不打断',
         interrupt: '记录并请求打断',
@@ -155,7 +167,7 @@ window.__ModuleLoader__.load({
         autoOpenNewSession: 'Switch to the new session automatically',
         openHint: 'Open the new session after confirmed startup, including after /handoff.',
         autoArchiveOldSession: 'Automatically archive the old session after handoff',
-        archiveHint: 'Archive once the new session is ready, unless the old session has pending input.',
+        archiveHint: 'Archive once the new session is ready and background results arrive, unless the old session has pending input.',
         language: 'Document and continuation language',
         handoffDir: 'Handoff directory',
         dirHint: 'Relative to the session working directory, or an absolute path.',
@@ -189,7 +201,7 @@ window.__ModuleLoader__.load({
         outputTokens: 'Cumulative output tokens',
         fillGroup: 'Session fill',
         sessionFillEnabled: 'Fill missing steps after a reply',
-        fillHint: 'The main session and each local subagent count steps separately. After a text reply without tool calls, even a question, fill any missing steps and start another turn if needed. Each extra model request adds time and tokens and may cost more. You can stop at any time.',
+        fillHint: 'The main session and local subagents count steps separately. After a text-only reply, fill missing steps by reading project documents until no excerpts remain. Excerpts enter the session history and may be sent to the model. Each extra model request adds time and tokens and may cost more. You can stop at any time.',
         sessionFillThreshold: 'Minimum steps per session',
         badFillThreshold: 'Minimum steps must be an integer from 1 to 100.',
         fillProgress: 'Steps in this session / minimum steps',
@@ -215,8 +227,20 @@ window.__ModuleLoader__.load({
         toolOutputHint: 'The transcript still records tool call arguments when this is off.',
         transcriptReasoning: 'Include reasoning',
         subagentGroup: 'Subagents',
+        limitWorkerMode: 'Automatic handoff at a limit',
+        wait: 'Wait for subagents to finish',
+        background: 'Hand off first, keep subagents running',
+        limitWorkerHint: 'In background mode the new session starts first. The source keeps local subagents and relays results. If their activity cannot be verified, handoff still waits.',
+        upstreamWorkers: 'Source subagents',
+        upstreamTasks: 'Source shared tasks',
+        upstreamRunning: 'Background handoff in progress',
+        upstreamBlocked: 'Check background delivery',
+        upstreamDelivered: 'Background results delivered',
+        upstreamUnavailable: 'Source status unavailable',
+        upstreamBoardError: 'Source task board unavailable',
+        source: 'Source session',
         subagents: 'Subagent snapshots',
-        subagentsHint: 'Manual handoffs follow this setting. Handoffs at a session limit wait for running tasks instead of interrupting them.',
+        subagentsHint: 'Only ordinary manual handoffs can request interruption. Turning off snapshots does not disable result delivery at a limit.',
         off: 'No snapshots',
         keep: 'Record only',
         interrupt: 'Record and request interruption',
@@ -281,7 +305,7 @@ window.__ModuleLoader__.load({
 
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
-      const saved = { sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
+      const saved = { limitWorkerMode: 'wait', sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
       // Preserve a hidden fill target draft until the user re-enables session fill.
@@ -354,6 +378,7 @@ window.__ModuleLoader__.load({
             row('transcriptMaxChars', number('transcriptMaxChars', 10000, 2000000), 'lengthHint'),
             toggle('transcriptToolOutput', 'toolOutputHint'), toggle('transcriptReasoning')),
           section('subagentGroup',
+            row('limitWorkerMode', select('limitWorkerMode', [['wait', t('wait')], ['background', t('background')]]), 'limitWorkerHint'),
             row('subagents', select('subagents', ['off', 'keep', 'interrupt'].map(key => [key, t(key)])), 'subagentsHint'),
             toggle('subagentTakeover'),
             row('subagentMaxItems', number('subagentMaxItems', 0, 50), 'itemsHint'),
@@ -458,6 +483,74 @@ window.__ModuleLoader__.load({
           return h('li', { key: i }, h('span', { title: label }, label), h('span', null, t(key)))
         })),
         stalled && h('p', null, t('stalled')))
+    }
+
+    const backgroundLabel = status => status === 'running' ? 'upstreamRunning' : status === 'delivered' ? 'upstreamDelivered'
+      : status === 'blocked' ? 'upstreamBlocked' : 'upstreamUnavailable'
+
+    // Use only Host-confirmed links. The source board remains the single writer.
+    function sourceIds(view, target) {
+      return Array.isArray(view?.backgroundSources)
+        ? [...new Set(view.backgroundSources.filter(id => typeof id === 'string' && id && id !== target))] : []
+    }
+
+    function observeUpstream(scope, target, tasks, locale, t) {
+      const { list } = scope.sessions
+      let previous, revision, cached = []
+      return {
+        subscribe(listener) {
+          const off = list.subscribe(listener)
+          const languageOff = locale?.subscribe?.(listener)
+          return () => { off(); languageOff?.() }
+        },
+        getSnapshot() {
+          const byId = list.getSnapshot().projectionsBySession
+          const lang = locale?.getSnapshot?.()?.revision
+          if (byId === previous && lang === revision) return cached
+          previous = byId
+          revision = lang
+          cached = sourceIds(byId?.[target]?.values?.[PROJECTION_KEY], target).flatMap(id => {
+            const values = byId[id]?.values
+            const background = values?.[PROJECTION_KEY]?.background
+            const board = values?.agentTeam
+            const workspace = serviceOf(scope, 'uiWorkspace')
+            const action = values && workspace?.openSession ? { kind: 'goto', onClick: () => workspace.openSession(id) } : undefined
+            const row = (key, text, status, ...details) => ({
+              id: JSON.stringify([id, key]), text, status, time: null, action,
+              details: { description: [`${t('source')}: ${id}`, ...details.filter(Boolean)] },
+            })
+            if (tasks) {
+              if (board?.failure) return [row(null, t('upstreamBoardError'), 'attention')]
+              if (board?.enabled === false || !Array.isArray(board?.tasks)) return []
+              return board.tasks.filter(task => task.status !== 'deleted').map(task => row(task.id, task.subject,
+                task.status === 'completed' ? 'done' : task.status === 'in_progress' ? 'running' : 'waiting',
+                task.ownerName || task.ownerId, task.description))
+            }
+            const workers = (background?.workers ?? []).map(w => row(w.id, w.label || w.id,
+              w.status === 'completed' ? 'done' : w.status === 'running' ? 'running' : 'attention'))
+            if (!background || background.status === 'blocked' || !workers.length) {
+              workers.unshift(row(null, t(backgroundLabel(background?.status)),
+                background?.status === 'delivered' ? 'done' : background?.status === 'running' ? 'running' : 'attention'))
+            }
+            return workers
+          })
+          return cached
+        },
+      }
+    }
+
+    function BackgroundSummary({ ids, list, workspace, t }) {
+      const byId = React.useSyncExternalStore(
+        React.useCallback(listener => list?.subscribe?.(listener) ?? (() => {}), [list]),
+        () => list?.getSnapshot?.()?.projectionsBySession,
+      )
+      return h('div', { className: 'dsh-handoff-workers' }, h('ul', null, ...ids.map(id => {
+        const values = byId?.[id]?.values
+        const status = values?.[PROJECTION_KEY]?.background?.status
+        return h('li', { key: id }, h('span', { title: id }, t(backgroundLabel(status)), ' · ', id.slice(-8)),
+          values && workspace?.openSession && h('button', { type: 'button', className: 'dsh-handoff-button',
+            title: id, onClick: () => workspace.openSession(id) }, t('openSource')))
+      })))
     }
 
     function HandoffStrip(props) {
@@ -572,6 +665,7 @@ window.__ModuleLoader__.load({
       const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !succeeded && !pending
       const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
       const workerWait = pending && view?.workerWait
+      const upstream = sourceIds(view, sessionId)
       const confirmation = view?.handoffConfirmation
       const completedLabel = confirmation === 'tool' ? t('toolConfirmed') : confirmation === 'text' ? t('textConfirmed') : t('done')
       const statusLabel = !sessionEnabled ? t('sessionDisabled') : succeeded ? completedLabel : pending ? stage || t('handoff')
@@ -664,6 +758,10 @@ window.__ModuleLoader__.load({
                 'aria-label': t('close'), onClick: () => setOpen(false) }, '×')),
             !idle && h('p', null, description),
             sessionEnabled && workerWait && h(WorkerProgress, { wait: workerWait, t }),
+            sessionEnabled && view.background && h('p', null, t(backgroundLabel(view.background.status))),
+            sessionEnabled && upstream.length > 0 && h(BackgroundSummary, {
+              ids: upstream, list: getSessions()?.list, workspace: getUiWorkspace(), t,
+            }),
             h('label', { className: 'dsh-handoff-session-toggle-label' },
               h('span', null, t('sessionEnabled'), h('small', null, t('sessionEnabledHint'))),
               h('input', {
@@ -936,6 +1034,14 @@ window.__ModuleLoader__.load({
         }, 'session-handoff ui strings')
 
         if (typeof ctx.inject === 'function') {
+          ctx.inject(['sessions', 'sessionPanelActivities'], scope => {
+            for (const [id, key, order] of [['handoff-workers', 'upstreamWorkers', 205], ['handoff-tasks', 'upstreamTasks', 255]]) {
+              scope.effect(() => scope.sessionPanelActivities.register({
+                id, order, showOnIsland: false, title: () => t(key),
+                observe: target => observeUpstream(scope, target, id === 'handoff-tasks', locale, t),
+              }), `session-handoff: ${id}`)
+            }
+          })
           ctx.inject(['configForms'], child => {
             child.slots.inject('plugins.bundle.config', () => child.slots.register(
               { name: 'plugins.bundle.config', key: 'dsh-handoff-session' },

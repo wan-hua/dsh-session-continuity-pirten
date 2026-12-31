@@ -1,5 +1,5 @@
 /** Catalog diagnostics identify unreachable branches, not completed workers. */
-async function listWorkers(service, rootId) {
+export async function listWorkers(service, rootId) {
   const rows = await service.listDescendants(rootId)
   if (!Array.isArray(rows)) throw new Error('Invalid subagent list')
   const workers = new Map()

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { isContinuation } from './continuity.js'
-import { replyFinish } from './session-fill.js'
+import { isFillTool, replyFinish } from './session-fill.js'
 
 export const digest = text => createHash('sha256').update(text).digest('hex')
 
@@ -47,7 +47,7 @@ export function validReply(data) {
   if (data?.interrupted || !['stop', 'tool-calls'].includes(replyFinish(data))) return false
   return data?.message?.content?.some(b => {
     if (b.type === 'text') return !!b.text?.trim()
-    if (b.type !== 'tool-call' || !b.id || !b.name?.trim() || b.name === 'session_fill_step') return false
+    if (b.type !== 'tool-call' || !b.id || !b.name?.trim() || isFillTool(b.name)) return false
     try {
       const args = JSON.parse(b.arguments)
       return args !== null && typeof args === 'object' && !Array.isArray(args)
@@ -65,7 +65,7 @@ const ref = (id, seq) => id + '#' + seq
 // nextTurn[0] to infer which task failed.
 export function checkpoint({ session, events, turn, claims, outputLimit, en, pending, state = {}, verifiedClaims = [] }) {
   const id = session.id
-  const inputs = [], calls = new Map()
+  const inputs = [], calls = new Map(), fillRoots = new Set()
   const own = events.filter(e => e.seq >= (session.inheritedEventCount ?? 0) && e.surfaceOp?.op !== 'replace')
   let current, cutoff
   for (const { type, seq, data } of own) {
@@ -81,6 +81,8 @@ export function checkpoint({ session, events, turn, claims, outputLimit, en, pen
       }
     }
     if (type === 'tool/call' && data.callId) calls.set(data.callId, { seq, name: data.name, status: 'unknown' })
+    // PTC stores the document excerpt in the outer run_code result.
+    if (type === 'tool/ptc-dispatch' && isFillTool(data.name)) fillRoots.add(data.rootCallId)
     if (type === 'tool/result') {
       const m = data.message
       const callId = m?.toolCallId ?? m?.source?.callId ?? data.callId
@@ -110,7 +112,7 @@ export function checkpoint({ session, events, turn, claims, outputLimit, en, pen
     : '未核实失败轮的用户输入。更早输入仅供参考，行动前先核对任务。')
   if (state.evidenceRefs?.length) lines.push((en ? 'Earlier evidence' : '上游证据') + ' ' + state.evidenceRefs.join(', '))
   const order = inputs.slice().sort((a, b) => b.seq - a.seq)
-  const tools = [...calls.entries()].filter(([, c]) => !['session_handoff', 'session_fill_step'].includes(c.name))
+  const tools = [...calls.entries()].filter(([id, c]) => c.name !== 'session_handoff' && !isFillTool(c.name) && !fillRoots.has(id))
     .sort((a, b) => b[1].seq - a[1].seq)
   // Propagate locations, never the old continuation or its protocol history.
   const refs = [...(state.evidenceRefs ?? []), ...[inputs[0], ...order.slice(0, 2), cutoff, tools.find(([, c]) => c.text?.trim())?.[1]]

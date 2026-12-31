@@ -21,6 +21,8 @@
   },
   "files": [
     "index.js",
+    "background.js",
+    "relay.js",
     "checkpoint.js",
     "delivery.js",
     "session-fill.js",

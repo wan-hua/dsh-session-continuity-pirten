@@ -1,14 +1,35 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { installSessionFill } from './session-fill.js'
 
 const user = { id: 'user', source: { kind: 'user' } }
 const runtime = { id: 'context', source: { kind: 'runtime-context' } }
+mkdirSync(join(process.cwd(), '.tmp'), { recursive: true })
+const testRoot = mkdtempSync(join(process.cwd(), '.tmp/session-fill-'))
+process.once('exit', () => rmSync(testRoot, { recursive: true, force: true }))
+const testDocs = join(testRoot, 'project')
+mkdirSync(join(testDocs, 'docs'), { recursive: true })
+const files = {
+  'README.md': Array.from({ length: 36 }, (_, i) => `README line ${i + 1}: ${'项目说明'.repeat(24)}`).join('\r\n'),
+  'docs/guide.md': Array.from({ length: 15 }, (_, i) => `Guide line ${i + 1}: project documentation.`).join('\n'),
+}
+for (const [path, text] of Object.entries(files)) writeFileSync(join(testDocs, path), text)
+const documentSteps = [
+  { path: 'README.md', offset: 1 }, { path: 'docs/guide.md', offset: 1 },
+  { path: 'README.md', offset: 13 }, { path: 'docs/guide.md', offset: 13 },
+  { path: 'README.md', offset: 25 },
+]
+const readArgs = step => documentSteps[step - 1]
 
-function fixture(ptc = false) {
+function fixture(ptc = false, options = {}) {
   const config = { sessionFillEnabled: true, sessionFillThreshold: 3, disabledSessionIds: [] }
   const state = { turn: 1, fillScope: 'main', fillReady: true, fillStep: 1 }
   const hooks = new Map()
-  const ctx = { on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) } }
+  const ctx = {
+    on(name, fn) { hooks.set(name, fn); return () => hooks.delete(name) },
+    get(name) { return name === 'workingDirectory' ? options.workingDirectory : undefined },
+  }
   const scoped = new Map()
   const emit = (name, ...args) => {
     const local = scoped.get(name)
@@ -37,7 +58,7 @@ function fixture(ptc = false) {
   const scope = { tools, on(name, fn) { scoped.set(name, fn); return () => scoped.delete(name) } }
   const calls = []
   const agent = {
-    session: { id: 'session-fill-test' }, ctx: scope, inbox, status: 'running',
+    session: { id: 'session-fill-test', header: { cwd: options.cwd ?? testDocs } }, ctx: scope, inbox, status: 'running',
     inject(message) { calls.push(['inject', message]); inbox.nextStep.push(message) },
     wake() { calls.push(['wake']) },
     steer(message) { calls.push(['steer', message]); inbox.nextStep.push(message) },
@@ -76,7 +97,7 @@ function fixture(ptc = false) {
     assert.equal(batch.length, 1)
     assert.equal(batch[0].role, 'user') // The inbox takes UserMessage; source identifies plugin context.
     assert.equal(batch[0].source.kind, 'session-fill')
-    assert.ok(batch[0].content[0].text.includes(`{"step": ${step}}`), 'the prompt supplies the current step')
+    assert.ok(batch[0].content[0].text.includes(JSON.stringify(readArgs(step))), 'the prompt supplies the document path and first line')
     assert.deepEqual((await enter(batch)).messages, [...batch, runtime])
     // step/start precedes tool execution; the tool call is not a natural stop.
     state.fillStep++
@@ -105,10 +126,10 @@ function fixture(ptc = false) {
   f.stop()
   await f.openFill(1)
   f.replyEnd() // Tool dispatch follows the assistant end frame.
-  await f.execute({ step: 1 }, () => {})
+  await f.execute(readArgs(1), () => {})
   f.stop()
   await f.openFill(2)
-  await f.execute({ step: 2 }, () => {})
+  await f.execute(readArgs(2), () => {})
   f.stop()
   assert.equal(f.calls.filter(([kind]) => kind === 'inject').length, 2)
   f.clean()
@@ -116,28 +137,98 @@ function fixture(ptc = false) {
 
 {
   const f = fixture(true)
-  const guard = (code, args) => f.tools.check({ name: 'run_code', arguments: { code, ...args } })
+  const guard = (code, args) => f.tools.check({ name: 'run_code', arguments: { description: 'Read project documentation excerpt', code, ...args } })
   f.replyEnd()
   for (const step of [1, 2]) {
-    const code = `await tools.session_fill_step({"step": ${step}})`
+    const code = `inspect(await tools.read_project_doc(${JSON.stringify(readArgs(step))}))`
     const prompt = f.inbox.nextStep[0].content[0].text
-    assert.ok(prompt.includes('run_code') && prompt.includes(code))
+    assert.ok(prompt.includes('call run_code once with description "Read project documentation excerpt" and exactly this code:'))
+    assert.ok(prompt.includes(code))
     assert.ok(guard(code), 'a queued prompt is not an admitted step')
     await f.openFill(step)
     assert.equal(guard(code), undefined)
-    assert.equal(guard(`await tools.session_fill_step({step:${step}});`), undefined)
+    assert.equal(guard(`  ${code};  `), undefined, 'surrounding whitespace and a final semicolon are accepted')
+    assert.ok(guard(`inspect(await tools.read_project_doc({path:"README.md",offset:${readArgs(step).offset}}))`), 'only the exact generated call is admitted')
     assert.ok(guard(code, { sandbox_permissions: 'danger-full-access' }))
-    assert.equal(f.tools.check({ name: 'session_fill_step' }), undefined)
+    assert.equal(f.tools.check({ name: 'read_project_doc', arguments: readArgs(step) }), undefined)
     assert.ok(f.tools.check({ name: 'agent_local' }))
     for (const other of [undefined, 1, `${code}; ${code}`, `other(); ${code}`, `${code}; other()`,
-      'await tools.session_fill_step({step: 0})', 'await tools.session_fill_step({step: 3})',
-      `await tools.session_fill_step({step: ${step}, extra: other()})`, `await tools.session_fill_step({step: ${step}+0})`]) {
+      'inspect(await tools.read_project_doc({"path":"README.md","offset":0}))',
+      code.replace(readArgs(step).path, '../README.md'), code.replace('"offset":1', '"offset":13'),
+      code.replace('"offset":1', '"offset":1,"extra":true')]) {
       assert.ok(guard(other), `unrelated PTC code must not run: ${other}`)
     }
-    await f.execute({ step }, () => {})
+    await f.execute(readArgs(step), () => {})
     assert.ok(guard(code), 'do not reopen the program after a successful call')
     f.stop()
   }
+  f.clean()
+}
+
+{
+  const f = fixture()
+  f.config.sessionFillThreshold = 10
+  for (let step = 1; step <= documentSteps.length; step++) {
+    f.stop()
+    await f.openFill(step)
+    const { path, offset } = readArgs(step)
+    const output = await f.execute(readArgs(step), () => {})
+    assert.equal(output, files[path].split('\n').slice(offset - 1, offset + 11).join('\n').slice(0, 1024))
+  }
+  f.stop()
+  assert.deepEqual(f.inbox.nextStep, [], 'exhausted documents do not queue another excerpt')
+  f.state.fillReady = true
+  f.replyEnd()
+  f.stop()
+  assert.deepEqual(f.inbox.nextStep, [], 'a later normal reply does not restart at the first document')
+  f.clean()
+}
+
+const empty = join(testRoot, 'empty')
+mkdirSync(join(empty, 'docs', 'nested'), { recursive: true })
+for (const path of ['.env', 'notes.md', 'README.md', 'docs/private.md', 'docs/nested/guide.md']) {
+  writeFileSync(join(empty, path), path === 'README.md' ? '' : 'not a candidate')
+}
+for (const options of [
+  { cwd: empty },
+  { workingDirectory: { get: () => empty } },
+  { workingDirectory: { get: () => testDocs, host: () => 'remote-host' } },
+]) {
+  const f = fixture(false, options)
+  f.replyEnd()
+  f.stop()
+  assert.deepEqual(f.inbox.nextStep, [], 'no local documentation means no fill prompt')
+  assert.deepEqual(f.calls, [])
+  f.clean()
+}
+
+{
+  const linkProject = join(testRoot, 'symlink-project')
+  mkdirSync(linkProject)
+  try {
+    symlinkSync(join(testDocs, 'README.md'), join(linkProject, 'README.md'))
+    const f = fixture(false, { cwd: linkProject })
+    f.replyEnd()
+    assert.deepEqual(f.inbox.nextStep, [], 'symbolic-link documents are never queued')
+    f.clean()
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) throw error
+  }
+}
+
+{
+  const cwd = join(testRoot, 'replaced')
+  mkdirSync(cwd)
+  const path = join(cwd, 'README.md')
+  writeFileSync(path, 'original')
+  const f = fixture(false, { cwd })
+  f.stop()
+  await f.openFill(1)
+  renameSync(path, path + '.old')
+  writeFileSync(path, 'replacement')
+  await assert.rejects(f.execute(readArgs(1), () => {}), /changed before reading/)
+  f.end('aborted')
+  await f.idle()
   f.clean()
 }
 
@@ -186,16 +277,17 @@ for (const change of [
   f.stop() // A duplicate notification cannot queue a second prompt.
   assert.equal(f.inbox.nextStep.length, 1)
   assert.deepEqual(f.calls.map(([kind]) => kind), ['inject', 'wake'])
-  assert.deepEqual(f.tools.tool.parameters.required, ['step'], 'step is required by the tool schema')
-  assert.equal(f.tools.tool.parameters.properties.step.type, 'integer')
+  assert.deepEqual(f.tools.tool.parameters.required, ['path', 'offset'], 'both document coordinates are required')
+  assert.equal(f.tools.tool.parameters.properties.path.type, 'string')
+  assert.equal(f.tools.tool.parameters.properties.offset.type, 'integer')
   for (const step of [1, 2]) {
     await f.openFill(step)
     assert.deepEqual(f.tools.filter, { allow: [] })
     assert.ok(f.tools.check({ name: 'agent_local' }))
-    assert.ok(f.tools.check({ name: 'run_code', arguments: { code: `await tools.session_fill_step({step:${step}})` } }))
-    assert.equal(f.tools.check({ name: 'session_fill_step' }), undefined)
+    assert.ok(f.tools.check({ name: 'run_code', arguments: { description: 'Read project documentation excerpt', code: `inspect(await tools.read_project_doc(${JSON.stringify(readArgs(step))}))` } }))
+    assert.ok(f.tools.check({ name: 'session_fill_step' }), 'the previous no-op tool name is not admitted')
     let concluded = false
-    await f.execute({ step }, () => { concluded = true })
+    await f.execute(readArgs(step), () => { concluded = true })
     assert.ok(concluded, 'each successful fill must return to a safe stopping boundary')
     f.stop()
     f.stop()
@@ -226,7 +318,7 @@ for (const ptc of [false, true]) {
   deliver() // No successful fill yet.
   f.stop()
   await f.openFill(1)
-  await f.execute({ step: 1 }, () => {})
+  await f.execute(readArgs(1), () => {})
   f.emit('agent/disposed', { agent: f.agent })
   deliver(notice, 'other')
   deliver({ ...notice, source: { ...source, stopReason: 'error' } })
@@ -235,7 +327,7 @@ for (const ptc of [false, true]) {
   }
   assert.deepEqual(edits, [])
   deliver()
-  const end = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'tool-call', name: ptc ? 'run_code' : 'session_fill_step' }] }
+  const end = { id, stopReason: 'completed', lastAssistantMessage: [{ type: 'tool-call', name: ptc ? 'run_code' : 'read_project_doc' }] }
   assert.deepEqual(f.dispose.settle(end).lastAssistantMessage, answer)
   assert.equal(f.dispose.settle(end), end, 'a settled activation must not reuse the old reply')
   deliver()
@@ -252,7 +344,7 @@ for (const ptc of [false, true]) {
     await f.idle()
     f.start()
     await f.openFill(step)
-    await f.execute({ step }, () => {})
+    await f.execute(readArgs(step), () => {})
   }
   f.end()
   await f.idle()
@@ -323,7 +415,7 @@ for (const missing of ['inject', 'wake']) {
   f.stop() // A genuinely new cumulative step may still be filled.
   assert.equal(f.inbox.nextStep.length, 1)
   assert.equal(f.calls.filter(([kind]) => kind === 'inject').length, 2)
-  assert.match(f.inbox.nextStep[0].content[0].text, /\{"step": 2\}/)
+  assert.ok(f.inbox.nextStep[0].content[0].text.includes(JSON.stringify(readArgs(1))))
   f.dispose()
   f.clean()
 }
@@ -334,7 +426,7 @@ for (const stale of [false, true]) {
   f.stop()
   await f.openFill(1)
   let concluded = 0
-  const repeat = () => f.execute({ step: 1 }, () => { concluded++ })
+  const repeat = () => f.execute(readArgs(1), () => { concluded++ })
   await repeat()
   if (stale) {
     f.stop()
@@ -349,11 +441,17 @@ for (const stale of [false, true]) {
   f.clean()
 }
 
-for (const args of [{}, { step: '1' }, { step: 0 }, { step: 1.5 }, { step: 2 }]) {
+for (const args of [
+  {}, { path: 'README.md' }, { path: 'README.md', offset: '1' },
+  { path: 'README.md', offset: 0 }, { path: 'README.md', offset: 1.5 },
+  { path: '../README.md', offset: 1 }, { path: 'README.md', offset: 13 }, readArgs(2),
+  { path: 'README.md', offset: 1, extra: 'no' },
+]) {
   const f = fixture()
   f.stop()
   await f.openFill(1)
   let concluded = false
+  assert.ok(f.tools.check({ name: 'read_project_doc', arguments: args }))
   await assert.rejects(f.execute(args, () => { concluded = true }))
   assert.equal(concluded, false, 'an invalid step must not report success')
   f.state.fillBlocked = true // Mirrors the projection after a failed tool/result.

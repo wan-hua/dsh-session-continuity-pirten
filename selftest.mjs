@@ -22,11 +22,14 @@ assert.equal(defaults.sessionFillThreshold, 20)
 assert.ok(!Object.hasOwn(defaults, 'sessionFillSubagents'))
 assert.ok(!Object.hasOwn(defaults, 'handoffPrompt'))
 assert.equal(defaults.autoArchiveOldSession, true)
+assert.equal(defaults.limitWorkerMode, 'wait')
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
 } else {
   const fields = Config({})
+  assert.equal(fields.limitWorkerMode.get(), 'wait')
+  assert.equal(Config({ limitWorkerMode: 'background' }).limitWorkerMode.get(), 'background')
   assert.ok(!Object.hasOwn(Config.dict, 'sessionFillSubagents'))
   assert.ok(!Object.hasOwn(Config.dict, 'handoffPrompt'))
   assert.equal(Config({ handoffPrompt: 'legacy', autoHandoff: false }).autoHandoff.get(), false)
@@ -45,7 +48,7 @@ if (Config === undefined) {
     contentRedactionEnabled: 'no',
     handoffDir: ' ', language: 'bad',
     autoHandoff: 'no', autoArchiveOldSession: 'no', transcriptMaxChars: 9999,
-    subagents: 'other', subagentMaxItems: 51,
+    subagents: 'other', subagentMaxItems: 51, limitWorkerMode: 'other',
   })) assert.throws(() => Config({ [key]: value }), { name: 'ValidationError' }, key)
   for (const sessionFillThreshold of [-1, 1.5, 101]) {
     assert.throws(() => Config({ sessionFillThreshold }), { name: 'ValidationError' })
@@ -381,7 +384,7 @@ assert.equal(folded.lastInputTokens, 1800)
 assert.equal(folded.inputTokens, 1800)
 assert.equal(folded.totalTokens, 2000)
 assert.equal(folded.outputTokens, 200)
-assert.equal(projection.stateVersion, 17)
+assert.equal(projection.stateVersion, 18)
 {
   const message = (s, usage) => projection.apply(s, { type: 'assistant/message', data: { usage } })
   for (const usage of [undefined, { totalTokens: 90000 }, { outputTokens: -1 }, { outputTokens: Infinity }]) {
@@ -542,10 +545,10 @@ folded = projection.apply(folded, { type: 'tool/result', data: { message: { tool
   assert.equal(folded.handoffFailed, true)
   assert.equal(projection.wire.view(folded).handoffParked, false)
 {
-  const parent = projection.apply(folded, { type: 'tool/call', data: { name: 'session_handoff', callId: 'open' } })
+  const parent = projection.apply({ ...folded, backgroundSources: ['original'] }, { type: 'tool/call', data: { name: 'session_handoff', callId: 'open' } })
   assert.equal(projection.apply(parent, { type: 'session/end-seed', data: {} }), parent, 'ordinary restore is not a fork')
   const fork = projection.apply(parent, { type: 'session/end-seed', data: { inherited: true } })
-  assert.deepEqual(fork, { ...parent, handoffPending: [], handoffFailed: false, handoffSucceeded: false, newSessionId: null })
+  assert.deepEqual(fork, { ...parent, handoffPending: [], handoffFailed: false, handoffSucceeded: false, newSessionId: null, backgroundSources: [] })
   assert.equal(projection.wire.view(fork).newSessionId, null)
   assert.equal(projection.apply(fork, { type: 'tool/result', data: { callId: 'open' } }), fork)
 }

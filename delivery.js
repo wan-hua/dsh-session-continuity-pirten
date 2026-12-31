@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { appendFileSync } from 'node:fs'
 import { appendFile, readFile } from 'node:fs/promises'
 import { handoffRequestId, transferTimeline } from './continuity.js'
 import { digest, incomingLink, locator, sessionLimit, validReply } from './checkpoint.js'
-import { isNaturalStop } from './session-fill.js'
+import { isFillTool, isNaturalStop } from './session-fill.js'
 
 const isReceipt = m => m?.source?.kind === 'user' && /^handoff-v1-[a-f0-9]{64}$/.test(m.source.rpcId)
-const isWork = name => !!name && !['session_fill_step', 'session_handoff', 'session_handoff_read'].includes(name)
+const isWork = name => !!name && !isFillTool(name) && !['session_handoff', 'session_handoff_read'].includes(name)
 
 // Fold both the admission and the first actual step. A removed, edited or
 // superseded queue entry must never let a later unrelated reply earn success.
@@ -75,9 +76,61 @@ export function sourceRecord(events, session) {
   return notice?.data.source.record
 }
 
-export function changedSource(tail) {
+// A settlement can wake the parked source. Its rejected turn consumes a
+// queue prefix, not a message ID: accept only claims we saw enter this tail.
+function backgroundChanges(record) {
+  const ids = new Set(record.background.workers.map(w => w?.id).filter(id => typeof id === 'string' && id && id !== record.source))
+  const pending = { 'next-step': 0, 'next-turn': 0 }
+  let turn, claimed
+  function known(message) {
+    const source = message?.source
+    return message?.role === 'user' && ids.has(source?.senderSessionId) &&
+      ((source.kind === 'agent-message' && source.form === 'relay') ||
+       (source.kind === 'subagent-settled' && source.form === 'notice'))
+  }
+  return {
+    accepts({ type, data, surfaceOp }) {
+      if (type === 'team/task') {
+        const task = data.task
+        return data.version === 2 && data.teamId === record.source && typeof task?.id === 'string' && task.id &&
+          Number.isSafeInteger(task.revision) && task.revision > 1 && ids.has(task.ownerId) &&
+          (task.status === 'in_progress' || task.status === 'completed')
+      }
+      if (type === 'user/message') return surfaceOp === 'append' && known(data)
+      if (type === 'agent/inbox/spliced') {
+        const { target, start, inserted, removedCount = 0 } = data
+        if (!Object.hasOwn(pending, target) || data.outcome || !Array.isArray(inserted)) return false
+        if (inserted.length) {
+          if (start !== pending[target] || removedCount !== 0 || !inserted.every(known)) return false
+          pending[target] += inserted.length
+        } else {
+          if (!turn || start !== 0 || !pending[target] || removedCount !== (target === 'next-turn' ? 1 : pending[target])) return false
+          pending[target] -= removedCount
+          claimed = true
+        }
+        return true
+      }
+      if (type === 'turn/start' && !turn && (pending['next-turn'] || pending['next-step']) &&
+          Number.isSafeInteger(data.turn) && data.turn > 0) {
+        turn = data.turn
+        claimed = false
+        return true
+      }
+      if (type === 'turn/end' && turn && data.turn === turn && claimed && data.reason?.kind === 'blocked') {
+        turn = undefined
+        return true
+      }
+      return false
+    },
+    get open() { return !!turn },
+  }
+}
+
+export function changedSource(tail, record) {
+  const background = record?.source && Array.isArray(record.background?.workers) ? backgroundChanges(record) : null
   const retries = new Set()
-  for (const { type, data } of tail) {
+  for (const event of tail) {
+    const { type, data } = event
     if (type === 'workspace/changes' || /^plugin:timeline\/(?:request|report|failure)$/.test(type) ||
         (type === 'user/message' && data.source?.kind === 'session-handoff')) continue
     if (type === 'session/title-llm-request' ||
@@ -90,9 +143,10 @@ export function changedSource(tail) {
       continue
     }
     if (type === 'command/done' && data.kind === 'success' && retries.delete(data.commandId)) continue
+    if (background?.accepts(event)) continue
     return true
   }
-  return retries.size !== 0
+  return retries.size !== 0 || !!background?.open
 }
 
 export async function flush(sessions, session) {
@@ -100,7 +154,7 @@ export async function flush(sessions, session) {
 }
 
 export async function reserve({ session, events, sourceEndExclusive, workspace, handoffPath, transcriptPath,
-  cwd, preset, model, title, state, prompt, timings, automatic, timelineCopied, pending, en, save, verifiedClaims }) {
+  cwd, preset, model, title, state, prompt, timings, automatic, timelineCopied, pending, en, save, verifiedClaims, background }) {
   const source = session.id
   const target = 'session-' + randomUUID()
   const prior = events.find(e => e.seq >= (session.inheritedEventCount ?? 0) && incomingLink(e))
@@ -110,6 +164,7 @@ export async function reserve({ session, events, sourceEndExclusive, workspace, 
   const record = {
     source, target, requestId, sourceEndExclusive, start: session.inheritedEventCount ?? 0,
     priorSeq: prior?.seq ?? null, workspace, handoffPath, hash: digest(text), automatic, pending, stage: 'reserved',
+    ...(background && { background }),
     claims: verifiedClaims, startedAt: timings.startedAt,
     triggeredAt: timings.triggeredAt, workersSettledAt: timings.workersSettledAt ?? null, snapshotStartedAt: timings.snapshotStartedAt,
   }
@@ -120,7 +175,11 @@ export async function reserve({ session, events, sourceEndExclusive, workspace, 
   const json = JSON.stringify(payload).replaceAll('>', '\\u003e').replaceAll('<', '\\u003c')
   record.payloadHash = digest(json)
   const label = en ? 'New session' : '新会话'
-  await appendFile(handoffPath, `\n<!-- dsh-handoff:v1 ${json} -->\n- ${label}: \`${target}\`\n`)
+  const footer = `\n<!-- dsh-handoff:v1 ${json} -->\n- ${label}: \`${target}\`\n`
+  // A live worker can otherwise occupy the exact log slot named by locator()
+  // between writing the receipt and synchronously publishing it in save().
+  if (background) appendFileSync(handoffPath, footer)
+  else await appendFile(handoffPath, footer)
   if (session.seq !== seq) throw new Error('Source changed during reservation. Verify before retrying.')
   await save(record)
   return { record, payload }
@@ -271,7 +330,7 @@ export async function deliver({ ctx, session, record, payload, controller, query
     await select(id, model)
     await verifyRoute(target, true)
     guard()
-    if (changedSource(await session.readEvents(record.sourceEndExclusive))) throw new Error('Source changed before Timeline migration')
+    if (changedSource(await session.readEvents(record.sourceEndExclusive), record)) throw new Error('Source changed before Timeline migration')
     const copied = await transferTimeline({ timeline, session, sessionController: controller, targetId: id, events, resume })
     if (copied !== payload.timelineCopied) throw new Error('Timeline state changed')
     await flush(sessions, target.session)
@@ -279,7 +338,7 @@ export async function deliver({ ctx, session, record, payload, controller, query
     await verifyRoute(target, true)
     log = await targetLog(target, record)
     const tail = await session.readEvents(record.sourceEndExclusive)
-    if (changedSource(tail)) throw new Error('Source changed after the snapshot. Check later input and task state.')
+    if (changedSource(tail, record)) throw new Error('Source changed after the snapshot. Check later input and task state.')
     assertBlank(target, log)
   }
   guard()

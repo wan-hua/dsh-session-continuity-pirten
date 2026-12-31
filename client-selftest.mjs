@@ -517,6 +517,78 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   delete ctx.configForms
 }
 
+// Source activities mirror the old root only; duplicated local task IDs from
+// two hops must not collapse into one item. No action may mutate the old tree.
+{
+  const pressure = 'sessionHandoffPressure'
+  const target = { values: { [pressure]: { backgroundSources: ['a', 'b', 'missing', 'a', 'session-test'] } } }
+  const old = (status, subject) => ({ values: {
+    [pressure]: { background: { status: 'running', workers: [{ id: 'w', label: subject, status }] } },
+    agentTeam: { enabled: true, tasks: [{ id: 'task-1', subject, ownerName: 'reviewer', status: 'in_progress' }] },
+  } })
+  let projectionsBySession = { 'session-test': target, a: old('running', 'first'), b: old('completed', 'second') }
+  const opened = [], listeners = new Set(), activities = new Map(), cleanup = []
+  const list = {
+    getSnapshot: () => ({ projectionsBySession }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+  }
+  const workspace = { openSession: id => opened.push(id) }
+  const current = () => target.values[pressure]
+  // No session panel activity service on older Hosts: the composer still has a status and link.
+  ctx.sessions.list = list
+  ctx.uiWorkspace = workspace
+  stateQueue.push(true)
+  const summary = render({ useProjection: current })
+  assert.match(JSON.stringify(summary), /后台交接中.*原会话状态不可用/)
+  findByText(summary, '打开原会话').props.onClick()
+  assert.deepEqual(opened, ['a'])
+  delete ctx.sessions.list
+  delete ctx.uiWorkspace
+  moduleFace.apply({ ...ctx, inject(names, use) {
+    if (names.includes('configForms')) return
+    assert.deepEqual(names, ['sessions', 'sessionPanelActivities'])
+    use({ sessions: { list }, uiWorkspace: workspace, effect(fn) { cleanup.push(fn()) },
+      sessionPanelActivities: { register(activity) {
+        activities.set(activity.id, activity)
+        return () => activities.delete(activity.id)
+      } },
+    })
+  } })
+  const workers = activities.get('handoff-workers').observe('session-test')
+  const tasks = activities.get('handoff-tasks').observe('session-test')
+  assert.deepEqual(activities.get('handoff-workers').observe('another').getSnapshot(), [])
+  assert.deepEqual(workers.getSnapshot().map(w => w.status), ['running', 'done', 'attention'])
+  assert.equal(workers.getSnapshot()[2].action, undefined)
+  const rows = tasks.getSnapshot()
+  assert.equal(tasks.getSnapshot(), rows)
+  assert.equal(rows.length, 2)
+  assert.notEqual(rows[0].id, rows[1].id)
+  assert.equal(rows[0].onStop, undefined)
+  assert.ok(rows[0].details.description.includes('reviewer'))
+  rows[1].action.onClick()
+  assert.deepEqual(opened, ['a', 'b'])
+  let change = 0
+  const off = tasks.subscribe(() => change++)
+  const updated = old('completed', 'first')
+  updated.values[pressure].background.status = 'blocked'
+  updated.values.agentTeam.tasks[0].status = 'completed'
+  projectionsBySession = { ...projectionsBySession, a: updated }
+  for (const notify of listeners) notify()
+  assert.equal(change, 1)
+  assert.equal(tasks.getSnapshot()[0].status, 'done')
+  assert.equal(workers.getSnapshot()[0].text, '后台回传需核实')
+  projectionsBySession = { 'session-test': target }
+  assert.equal(tasks.getSnapshot().length, 0)
+  assert.ok(workers.getSnapshot().every(w => w.status === 'attention' && !w.action))
+  projectionsBySession = { 'session-test': { values: { [pressure]: { backgroundSources: [] } } }, a: updated }
+  assert.deepEqual(workers.getSnapshot(), [])
+  assert.deepEqual(tasks.getSnapshot(), [])
+  off()
+  for (const dispose of cleanup) dispose()
+  assert.equal(listeners.size, 0)
+  assert.equal(activities.size, 0)
+}
+
 // The bundle form edits only changed fields and keeps the original revision.
 {
   const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
@@ -524,6 +596,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.doesNotMatch(patch, /Watch|Soft|Urgent|concludeTurn|turnsWatch|stepsSoft|contextTokensUrgent/i)
   assert.doesNotMatch(patch, /^        (?:(?:turns|steps|context|contextTokens|outputTokens)(?:Enabled|Threshold)|coldCacheBoost):/m)
   assert.match(patch, /^        autoArchiveOldSession: true$/m)
+  assert.match(patch, /^        limitWorkerMode: wait$/m)
   assert.match(patch, /^        sessionFillEnabled: false$/m)
   assert.match(patch, /^        sessionFillThreshold: 20$/m)
   assert.doesNotMatch(patch, /^        (?:sessionFillSubagents|handoffPrompt):/m)
@@ -536,6 +609,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   const writes = []
   const form = { getSnapshot: () => snapshot, mutate: async (...args) => { writes.push(args); return true } }
   moduleFace.apply({ ...ctx, inject(names, use) {
+    if (names.includes('sessionPanelActivities')) return
     assert.deepEqual(names, ['configForms'])
     use({
       configForms: { get(id) { assert.equal(id, 'session-handoff'); return form } },
@@ -591,7 +665,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   const fill = editSettings().controls.sessionFillEnabled
   const threshold = () => editSettings().controls.sessionFillThreshold
   assert.equal(editSettings().controls.sessionFillSubagents, undefined)
-  assert.match(JSON.stringify(editSettings().tree), /会话填充.*主会话和本地子代理.*额外请求模型.*Token.*费用.*随时停止/)
+  assert.match(JSON.stringify(editSettings().tree), /会话填充.*主会话和本地子代理.*只读项目文档.*会话历史.*发送给模型.*额外请求模型.*Token.*费用.*随时停止/)
   assert.equal(fill.role, 'switch')
   assert.equal(fill.checked, false)
   assert.equal(threshold().value, 20)
@@ -648,6 +722,12 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
   assert.equal(threshold().disabled, false)
   await editSettings().submit()
   assert.deepEqual(writes[5], [[{ op: 'set', path: ['contentRedactionEnabled'], value: false }], 13])
+
+  assert.equal(editSettings().controls.limitWorkerMode.value, 'wait')
+  assert.match(JSON.stringify(editSettings().tree), /自动达限交接策略.*先交接，子代理后台继续/)
+  editSettings().controls.limitWorkerMode.onChange({ target: { value: 'background' } })
+  await editSettings().submit()
+  assert.deepEqual(writes[6], [[{ op: 'set', path: ['limitWorkerMode'], value: 'background' }], 13])
 }
 
 console.log('client selftest: ok')

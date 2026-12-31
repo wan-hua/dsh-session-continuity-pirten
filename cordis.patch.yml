@@ -35,7 +35,9 @@
         transcriptReasoning: false
         # Include tool results. The transcript always records tool call arguments.
         transcriptToolOutput: true
-        # Automatic handoffs wait for the tree and include returned results.
+        # At a limit, wait for the tree (default) or start the new Session
+        # first while eligible local workers finish in the background.
+        limitWorkerMode: wait
         # off = no detail snapshots, keep = document only, interrupt = also request
         # interruption after saving the index for manual handoffs.
         subagents: interrupt

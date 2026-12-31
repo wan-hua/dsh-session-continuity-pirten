@@ -77,4 +77,17 @@ const direct = run({ events: [...events.slice(0, 3), call(3, 32, 'session_handof
   result(4, 34, 'r'), event(5, 40, 'turn/end')] })
 assert.equal(direct.evidenceReads, 1)
 assert.equal(direct.recoveryReadMs, 2)
+for (const name of ['session_fill_step', 'read_project_doc']) {
+  const fill = run({ events: [...events.slice(0, 3), call(3, 32, name, 'fill', {}), result(4, 34, 'fill'),
+    event(5, 40, 'turn/end')], firstActionId: 3 })
+  assert.equal(fill.firstSuccessfulToolAt, null)
+  assert.equal(fill.firstActionMs, null)
+  const nested = [...ptc.slice(0, 4), dispatch(4, 31, 'fill', null, name), dispatch(5, 32, 'fill', false, name),
+    result(6, 34, 'ptc'), event(7, 40, 'turn/end')]
+  for (const firstActionId of [3, 4, 5]) {
+    const report = run({ events: nested, firstActionId })
+    assert.equal(report.firstSuccessfulToolAt, null)
+    assert.equal(report.firstActionMs, null)
+  }
+}
 console.log('timing selftest: ok')

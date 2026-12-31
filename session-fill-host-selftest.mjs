@@ -1,7 +1,7 @@
 // Real DSH drivers, registries, local children and persisted events; offline model and PTC runtime.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +34,12 @@ const ctx = new Context()
 const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
 await mkdir(tmp, { recursive: true })
 const cwd = await mkdtemp(join(tmp, 'session-fill-host-'))
+await mkdir(join(cwd, 'docs'))
+const documents = [
+  { path: 'README.md', offset: 1, text: 'Project overview from README.\nVerified local documentation.' },
+  { path: 'docs/guide.md', offset: 1, text: 'Guide contents from docs.\nSecond real document.' },
+]
+for (const doc of documents) await writeFile(join(cwd, doc.path), doc.text)
 const config = { autoHandoff: false, sessionFillEnabled: true, sessionFillThreshold: 3 }
 const handles = [], errors = [], notices = []
 const calls = new Map()
@@ -47,11 +53,12 @@ class FillRuntime extends load('@deepseek-ai/dsh-ptc-runtime').PtcRuntime {
   resolve(request) { return { ...request, timeoutMs: null } }
   async run({ program, bindings }) {
     const tools = bindings.find(b => b.global === 'tools').functions
-    assert.deepEqual(Object.keys(tools), ['session_fill_step'])
-    const match = /^await tools\.session_fill_step\((\{"step": \d+\})\)$/.exec(program)
-    assert.ok(match, program)
-    await tools.session_fill_step(JSON.parse(match[1]))
-    return { output: [] }
+    assert.deepEqual(Object.keys(tools), ['read_project_doc'])
+    const prefix = 'inspect(await tools.read_project_doc('
+    assert.ok(program.startsWith(prefix) && program.endsWith('))'), program)
+    const args = JSON.parse(program.slice(prefix.length, -2))
+    assert.ok(documents.some(doc => doc.path === args.path && doc.offset === args.offset), program)
+    return { output: [{ type: 'text', text: await tools.read_project_doc(args) }] }
   }
 }
 
@@ -64,16 +71,21 @@ class Offline extends LlmAdapter {
     let block = text(`answer:${sessionId}`)
     const prompt = messages.findLast(m => m.role === 'assistant' || m.source?.kind === 'session-fill')
     if (prompt?.source?.kind === 'session-fill') {
-      assert.deepEqual(tools.map(t => t.name), [ptc ? 'run_code' : 'session_fill_step'])
-      const step = Number(prompt.content[0].text.match(/"step":\s*(\d+)/)[1])
+      assert.deepEqual(tools.map(t => t.name), [ptc ? 'run_code' : 'read_project_doc'])
+      const step = Number(prompt.content[0].text.match(/\[Session fill (\d+)\//)[1])
+      const doc = documents[steps.filter(Number.isInteger).length]
+      assert.ok(doc, prompt.content[0].text)
       steps.push(step)
-      const args = { step }
+      const args = { path: doc.path, offset: doc.offset }
       if (ptc) {
         const [, description, code] = prompt.content[0].text.match(/run_code once with description "([^"]+)" and exactly this code: `([^`]+)`/)
-        assert.match(JSON.stringify(messages.filter(m => m.role === 'system')), /session_fill_step/)
+        assert.equal(description, 'Read project documentation excerpt')
+        assert.equal(code, `inspect(await tools.read_project_doc(${JSON.stringify(args)}))`)
+        assert.match(JSON.stringify(messages.filter(m => m.role === 'system')), /read_project_doc/)
         block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'run_code', arguments: JSON.stringify({ code, description }) }
       } else {
-        block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'session_fill_step', arguments: JSON.stringify(args) }
+        assert.ok(prompt.content[0].text.includes(`call read_project_doc once with ${JSON.stringify(args)}`))
+        block = { type: 'tool-call', id: `fill-${sessionId}-${step}`, name: 'read_project_doc', arguments: JSON.stringify(args) }
       }
     } else if (sessionId.startsWith('tool-') && !steps.length) {
       steps.push('tool')
@@ -139,11 +151,14 @@ async function test() {
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2])
   if (ptc) {
     const events = root.session.snapshotEvents()
-    const nested = events.filter(e => e.type === 'tool/ptc-dispatch' && e.data.name === 'session_fill_step')
-    assert.deepEqual(nested.map(e => e.data.arguments.step), [1, 2])
+    const nested = events.filter(e => e.type === 'tool/ptc-dispatch' && e.data.name === 'read_project_doc')
+    assert.deepEqual(nested.map(e => e.data.arguments), documents.map(({ path, offset }) => ({ path, offset })))
     assert.ok(nested.every(e => !e.data.isError))
     assert.equal(events.at(-1).data.reason.kind, 'completed')
   }
+  const results = root.session.snapshotEvents().filter(e => e.type === 'tool/result')
+    .flatMap(e => e.data.message.content.filter(block => block.type === 'text').map(block => block.text))
+  assert.deepEqual(results, documents.map(doc => doc.text))
   root.followup(user('continue'))
   await root.whenIdle()
   assert.deepEqual(calls.get(root.id), ['answer', 1, 2, 'answer'])

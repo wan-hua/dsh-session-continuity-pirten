@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -25,6 +25,8 @@ if (!process.versions.electron && home.includes('app.asar')) {
 const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
 await mkdir(tmp, { recursive: true })
 const cwd = await mkdtemp(join(tmp, 'handoff-gateway-'))
+const documentation = 'Gateway fixture documentation: the verified inventory is synthetic.\nRead from the isolated test workspace.'
+await writeFile(join(cwd, 'README.md'), documentation)
 const load = createRequire(join(home, 'package.json'))
 const task = 'Verify inventory. Do not publish. Return checked total + 1.'
 const proof = 'checked total = 36'
@@ -33,7 +35,7 @@ const answer = 'Verified total plus one is 37.'
 const origin = 'https://handoff.invalid'
 const ptc = process.argv.includes('--ptc')
 const countCode = 'inspect(await tools.count_stock({}))'
-const fillCode = 'await tools.session_fill_step({"step": 2})'
+const fillCode = 'inspect(await tools.read_project_doc({"path":"README.md","offset":1}))'
 let scenario
 
 function stream(item) {
@@ -92,8 +94,12 @@ globalThis.fetch = async (url, init) => {
   assert.equal(input.includes(proof), !invalid && (!s.first || count > 0))
   if (ptc && (count === 0 || count === 2)) {
     const id = count ? 'fill' : 'count'
-    if (count) assert.ok(input.includes('Session fill 2/3'))
-    const args = count ? { code: fillCode, description: 'Complete one session fill step' }
+    if (count) {
+      assert.ok(input.includes('Session fill 2/3'))
+      assert.ok(input.includes(JSON.stringify(fillCode).slice(1, -1)))
+      assert.ok(!input.includes('session_fill_step'))
+    }
+    const args = count ? { code: fillCode, description: 'Read project documentation excerpt' }
       : { code: countCode, description: 'Count synthetic inventory' }
     // A provider can ignore the schema. The host must still reject this request.
     if (invalid && !count) Object.assign(args, { sandbox_permissions: 'workspace-write', justification: '' })
@@ -135,8 +141,7 @@ async function setup() {
         const tools = bindings.find(b => b.global === 'tools').functions
         if (program === countCode) return { output: [{ type: 'text', text: await tools.count_stock({}) }] }
         assert.equal(program, fillCode)
-        await tools.session_fill_step({ step: 2 })
-        return { output: [] }
+        return { output: [{ type: 'text', text: await tools.read_project_doc({ path: 'README.md', offset: 1 }) }] }
       }
     })
   }
@@ -216,11 +221,13 @@ async function check(mode, first = false) {
     assert.ok(s.schemas.slice(1).every(schema => schema.additionalProperties === false))
     assert.deepEqual(keys(ctx.get('tools').get('run_code', s.target).parameters), full)
     const events = await s.target.session.readEvents()
-    const nested = events.filter(e => e.type === 'tool/ptc-dispatch').map(e => [e.data.name, e.data.isError])
-    if (failed) {
-      assert.equal(events.find(e => e.type === 'tool/result').data.error?.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
-      assert.deepEqual(nested, [['session_fill_step', false]])
-    } else assert.deepEqual(nested, [['count_stock', false], ['session_fill_step', false]])
+    const nested = events.filter(e => e.type === 'tool/ptc-dispatch')
+    assert.deepEqual(nested.map(e => e.data.name), failed ? ['read_project_doc'] : ['count_stock', 'read_project_doc'])
+    assert.ok(nested.every(e => e.data.isError === false))
+    assert.deepEqual(nested.at(-1).data.arguments, { path: 'README.md', offset: 1 })
+    const results = events.filter(e => e.type === 'tool/result')
+    assert.ok(results.at(-1).data.message.content.some(block => block.type === 'text' && block.text === documentation))
+    if (failed) assert.equal(results[0].data.error?.code, 'SANDBOX_ESCALATION_INVALID_ARGUMENT')
   }
   if (!failed) {
     assert.ok(s.actionAt >= s.failedAt)

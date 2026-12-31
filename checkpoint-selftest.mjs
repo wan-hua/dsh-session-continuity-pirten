@@ -61,6 +61,11 @@ add('tool/result', { message: { isError: true, toolCallId: 'unknown' }, error: {
 add('tool/result', { message: { isError: true, toolCallId: 'not-run' }, error: { code: 'TOOL_NOT_STARTED' } })
 add('tool/call', { name: 'read', callId: 'done' })
 add('tool/result', { message: { isError: false, toolCallId: 'done', content: text('x'.repeat(30000) + 'end proof') } })
+add('tool/call', { name: 'read_project_doc', callId: 'fill' })
+add('tool/result', { message: { isError: false, toolCallId: 'fill', content: text('local docs only') } })
+add('tool/call', { name: 'run_code', callId: 'ptc-fill' })
+add('tool/ptc-dispatch', { name: 'read_project_doc', rootCallId: 'ptc-fill', isError: false })
+add('tool/result', { message: { isError: false, toolCallId: 'ptc-fill', content: text('nested docs only') } })
 const evidence = checkpoint({ session: { id: 'old' }, turn: 2, events, claims: [claimed, user('other', 'unverified')], pending: true, en: true })
 assert.match(evidence, /old#0 verified claim/)
 assert.match(evidence, /old#2 failed turn.*Use only local inventory/)
@@ -68,6 +73,7 @@ assert.match(evidence, /Attachment not transferred/)
 assert.match(evidence, /old#5 unknown send unknown/)
 assert.match(evidence, /old#6 not-started post not-run/)
 assert.match(evidence, /old#8 confirmed read done.*end proof.*partial/)
+assert.doesNotMatch(evidence, /read_project_doc|ptc-fill|docs only/)
 assert.doesNotMatch(evidence, /private.png|unrelated queued task|unverified/)
 assert.match(evidence, /old Inbox/)
 const limited = boundedPrompt(evidence, 'x'.repeat(20000), 'handoff.md', true)
@@ -114,9 +120,18 @@ for (const data of [
   { interrupted: true }, { turn: 2 }, { message: { content: text(' ') } },
   { message: { content: [{ type: 'reasoning', text: 'hidden' }] } },
   { message: { content: [{ type: 'tool-call', id: '1', name: 'session_fill_step', arguments: '{}' }] } },
+  { message: { content: [{ type: 'tool-call', id: '1', name: 'read_project_doc', arguments: '{}' }] } },
   { message: { content: [{ type: 'tool-call', id: '1', name: 'test', arguments: '{' }] } },
   ...['error', 'aborted', 'max-tokens'].map(kind => ({ stream: [{ chunk: { type: 'finish', reason: { kind } } }] })),
 ]) assert.ok(!started([...opened, { ...reply, data: { ...reply.data, ...data } }]))
+for (const name of ['session_fill_step', 'read_project_doc']) {
+  const call = tool => ({ type: 'assistant/message', data: { turn: 1, message: { content: [
+    { type: 'tool-call', id: 'fill', name: tool, arguments: '{}' },
+  ] } } })
+  const result = { type: 'tool/result', data: { turn: 1, message: { toolCallId: 'fill', isError: false } } }
+  assert.ok(!started([...opened, call(name), result]))
+  assert.ok(!started([...opened, call('run_code'), { type: 'tool/ptc-dispatch', data: { name, rootCallId: 'fill', isError: false } }, result]))
+}
 assert.ok(!started([...opened, { type: 'user/message', data: { source: { kind: 'session-fill' } } }, reply]))
 assert.ok(!started([...opened, { type: 'turn/end', data: { turn: 1, reason: { kind: 'error' } } }, reply]))
 assert.ok(!started([...opened.slice(0, 2), { type: 'user/message', data: { ...incoming, content: text('edited') } }, reply]))

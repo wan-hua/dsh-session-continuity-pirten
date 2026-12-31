@@ -1,5 +1,6 @@
 import { posix, win32 } from 'node:path'
 import { validReply } from './checkpoint.js'
+import { isFillTool } from './session-fill.js'
 
 const metrics = ['queueWaitMs', 'recoveryReads', 'recoveryReadMs', 'firstActionMs', 'workerWaitMs',
   'snapshotToQueueMs', 'firstReplyMs', 'firstToolMs', 'evidenceReads', 'evidenceErrors']
@@ -61,7 +62,7 @@ export function analyzeHandoff({ startedAt, triggeredAt, workersSettledAt, snaps
     if (e.type === 'tool/ptc-dispatch') {
       const id = key(e.data)
       dispatches.set(id, dispatches.has(id) ? null : e)
-      const ok = e.data.isError === false && !e.data.error && e.data.name !== 'session_fill_step'
+      const ok = e.data.isError === false && !e.data.error && !isFillTool(e.data.name)
       nested.set(e.data.rootCallId, ok || !!nested.get(e.data.rootCallId))
     }
   }
@@ -94,7 +95,7 @@ export function analyzeHandoff({ startedAt, triggeredAt, workersSettledAt, snaps
       const paired = result && result.seq > e.seq && (ptc ? result.data.name === e.data.name : result.data.step === e.data.step)
       const ok = paired && !result.data.error && (ptc ? result.data.isError === false
         : result.data.message.isError === false && nested.get(id) !== false)
-      if (!ptc && ok && e.data.name !== 'session_fill_step' && (out.firstSuccessfulToolAt == null || result.time < out.firstSuccessfulToolAt)) {
+      if (!ptc && ok && !isFillTool(e.data.name) && (out.firstSuccessfulToolAt == null || result.time < out.firstSuccessfulToolAt)) {
         out.firstSuccessfulToolAt = result.time
         out.firstToolMs = duration(origin, result.time)
       }
@@ -108,10 +109,10 @@ export function analyzeHandoff({ startedAt, triggeredAt, workersSettledAt, snaps
           if (!paired) missingResult = true
           else if (!ok) evidenceErrors++
         }
-      } else if (ok && marked && e.data.name !== 'session_fill_step') action = e
+      } else if (ok && marked && !isFillTool(e.data.name)) action = e
     } else if (e.type === 'tool/ptc-dispatch' && !action) {
       if (!seen.has(key(e.data))) unknown = true
-      else if (marked && e.data.isError === false && !e.data.error && e.data.name !== 'session_fill_step' &&
+      else if (marked && e.data.isError === false && !e.data.error && !isFillTool(e.data.name) &&
           isRecovery(e.data, e, paths) === false) action = e
     } else if (marked && e.type === 'assistant/message' && e.data && !e.data.interrupted &&
         (!e.data.message || validReply(e.data))) {
