@@ -4,9 +4,11 @@
 
 ## 发布准备状态
 
-当前版本：`dsh-session-continuity-pirten@0.12.0`
+当前发布：`dsh-session-continuity-pirten@0.12.0`（2027-01-01 08:51 UTC，首次以新包名发布）
 
 当前项目以 **DSH Session Continuity** 名称维护在 [wan-hua/dsh-session-continuity-pirten](https://github.com/wan-hua/dsh-session-continuity-pirten)，npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`。来源声明见[项目来源与沿革](project-origin.md)。
+
+- 新 npm 包的版本 `0.12.0` 是本项目首次发布，包含更名后的 package name、DSH bundle name 与客户端 ID。旧 npm 包 `dsh-handoff-session` 的既有版本没有被更改。
 
 - 新增服务端明确轮次耗尽的紧急接管。仅匹配可信的 400 / `INVALID_REQUEST` / `invalid_request_error` 与“达到 N turns、请新开会话”的窄错误消息，跳过旧会话重试和模型收尾。
 - 新增可恢复断点、预分配目标 ID、稳定请求 ID、目标首轮启动确认和失败重查。新会话必须是无继承历史的普通会话，成功取得首个有效文本答复或工具结果后才允许归档旧会话。
