@@ -373,18 +373,25 @@ assert.ok(findByText(manual, '仅手动交接'))
 assert.ok(findByText(manual, '现在交接'))
 await expectCommand(manual, '/handoff')
 
-for (const [busy, fillScope] of [[true, 'main'], [false, 'subagent']]) {
-  stateQueue.push(true, busy)
-  const panel = render({ useProjection: () => ({ ...view, fillScope }) })
-  if (fillScope === 'subagent') {
-    assert.ok(findByText(panel, '请在主会话中执行 /handoff。'))
-    assert.doesNotMatch(JSON.stringify(panel), /仅手动交接|交接选项/)
-  }
+stateQueue.push(true, true)
+const busy = render({ useProjection: () => ({ ...view, fillScope: 'main' }) })
+assert.equal(findPrimary(busy).props.disabled, true)
+
+stateQueue.push(true, false)
+const child = render({ useProjection: () => ({ ...view, fillScope: 'subagent' }) })
+assert.ok(findByText(child, '本地子代理可在此执行 /handoff，由原父级代理树接收替代任务结果。'))
+assert.doesNotMatch(JSON.stringify(child), /仅手动交接|交接选项/)
+{
+  const panel = child
   const action = findPrimary(panel)
-  assert.equal(action.props.disabled, true)
-  await action.props.onClick()
-  assert.equal(commands.length, 0)
+  assert.equal(action.props.disabled, false)
+  await expectCommand(panel, '/handoff')
 }
+
+stateQueue.push(true, false)
+const handedOffChild = render({ useProjection: () => ({ ...view, fillScope: 'subagent', handoffSucceeded: true, newSessionId: 'replacement-child' }) })
+assert.equal(findPrimary(handedOffChild).props.children, '打开新会话')
+assert.equal(findPrimary(handedOffChild).props.disabled, false)
 
 // A missing binding or failed command must never fall back to an ordinary message.
 const sessions = ctx.sessions

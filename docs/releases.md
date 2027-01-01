@@ -6,6 +6,8 @@
 
 未发布：`dsh-handoff-session@0.12.0`
 
+当前项目以 **DSH Session Continuity** 名称维护在 [wan-hua/dsh-session-continuity-pirten](https://github.com/wan-hua/dsh-session-continuity-pirten)。为兼容现有安装，npm 包名和 DSH 插件 ID 继续使用 `dsh-handoff-session`。来源声明见[项目来源与沿革](project-origin.md)。
+
 - 新增服务端明确轮次耗尽的紧急接管。仅匹配可信的 400 / `INVALID_REQUEST` / `invalid_request_error` 与“达到 N turns、请新开会话”的窄错误消息，跳过旧会话重试和模型收尾。
 - 新增可恢复断点、预分配目标 ID、稳定请求 ID、目标首轮启动确认和失败重查。新会话必须是无继承历史的普通会话，成功取得首个有效文本答复或工具结果后才允许归档旧会话。
 - 新增按 `Session#seq` 限定范围的证据回查、未知工具副作用保护、子代理等待记录、插件重载恢复和模拟网关宿主自测。真实端点是否按会话 ID、步数或历史累计仍需在获授权环境验证。

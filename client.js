@@ -38,13 +38,13 @@ window.__ModuleLoader__.load({
         autoOpenNewSession: '自动切换到新会话',
         openHint: '确认新会话已开始续接后自动打开，包括使用 /handoff 时。',
         autoArchiveOldSession: '交接后自动归档旧会话',
-        archiveHint: '新会话就绪且后台回传完成后尝试归档。旧会话仍有待处理输入时不会归档。',
+        archiveHint: '新会话就绪且后台回传完成后尝试归档。旧会话仍有待处理的用户输入或未核实变更时不会归档。',
         language: '交接文档与新会话引导语言',
         handoffDir: '交接目录',
         dirHint: '相对于会话工作目录，也可填写绝对路径。',
         manual: '仅手动交接',
         subagent: '子代理会话',
-        subagentDesc: '请在主会话中执行 /handoff。',
+        subagentDesc: '本地子代理可在此执行 /handoff，由原父级代理树接收替代任务结果。',
         serverLimit: '自动交接已开启',
         serverLimitDesc: '本轮因输出 Token 达到上限而结束，或服务端因轮次用尽或上下文接近上限而要求新开会话时，自动交接。也可随时手动交接。',
         reserved: '已登记断点',
@@ -167,13 +167,13 @@ window.__ModuleLoader__.load({
         autoOpenNewSession: 'Switch to the new session automatically',
         openHint: 'Open the new session after confirmed startup, including after /handoff.',
         autoArchiveOldSession: 'Automatically archive the old session after handoff',
-        archiveHint: 'Archive once the new session is ready and background results arrive, unless the old session has pending input.',
+        archiveHint: 'Archive once the new session is ready and background results arrive, unless the old session has pending user input or unverified changes.',
         language: 'Document and continuation language',
         handoffDir: 'Handoff directory',
         dirHint: 'Relative to the session working directory, or an absolute path.',
         manual: 'Manual handoff only',
         subagent: 'Subagent session',
-        subagentDesc: 'Run /handoff in the main session.',
+        subagentDesc: 'Local subagents can run /handoff here. The original parent tree receives the replacement task result.',
         serverLimit: 'Automatic handoff enabled',
         serverLimitDesc: 'Handoff starts when a turn ends at the output token limit or the server requires a new session because turns ran out or the context limit is near. You can also hand off manually at any time.',
         reserved: 'Checkpoint saved',
@@ -666,10 +666,11 @@ window.__ModuleLoader__.load({
       const retry = (failed && !failedStartup) || (succeeded && view.background?.status === 'blocked')
       const openOnly = canOpen && !retry
       const session = getSessions()?.binding?.(sessionId)?.session
-      const commandReady = !child && typeof session?.command === 'function'
-      const inputWarning = child ? undefined : inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
+      const commandReady = typeof session?.command === 'function'
+      const inputWarning = inputReady !== true ? t(inputReady === false ? 'handoffInputBlocked' : 'handoffInputUnavailable')
         : !commandReady ? t('unavailable') : undefined
-      const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !pending && (idle || retry)
+      const canRequestHandoff = sessionEnabled && commandReady && inputReady === true && !pending &&
+        (idle || retry || (child && !succeeded))
       const stage = view?.handoffStage && !succeeded ? t(view.handoffStage) : ''
       const workerWait = pending && view?.workerWait
       const upstream = sourceIds(view, sessionId)

@@ -9,8 +9,8 @@
  *
  * 用法：
  *   node market/build-index.mjs
- *   node market/build-index.mjs --name dsh-handoff --url https://github.com/<you>/dsh-handoff
- *   node market/build-index.mjs --name dsh-handoff --source git --url https://github.com/<you>/dsh-handoff
+ *   node market/build-index.mjs --name dsh-handoff-session --url https://github.com/wan-hua/dsh-session-continuity-pirten
+ *   node market/build-index.mjs --name dsh-handoff-session --source git --url https://github.com/wan-hua/dsh-session-continuity-pirten
  *   node market/build-index.mjs --check --validator <path-to-@deepseek-ai/dsh-plugin-market-index/lib/index.js>
  *
  * 常用参数：
@@ -20,7 +20,7 @@
  *   --url <https url>        git 模式必填；npm 模式会写进 homepage/repository（可选）
  *   --commit <40 位 sha>     git 模式，默认取 `git rev-parse HEAD`
  *   --timestamp <unix 秒>    覆盖 publishTimestamp；npm 模式会先查 registry
- *   --title-en/--title-zh    条目标题，默认 Session Handoff / 会话交接
+ *   --title-en/--title-zh    条目标题，默认 Session Continuity / 会话连续性
  *   --description-en/--description-zh
  *   --category <id>          默认 session
  *   --registry <url>         npm 模式的私有 registry，写进 source.registry
@@ -165,10 +165,10 @@ const icon = resolveIcon()
 
 const plugin = {
   name,
-  title: localizedText(opts['title-en'] ?? 'Session Handoff', opts['title-zh'] ?? '会话交接'),
+  title: localizedText(opts['title-en'] ?? 'Session Continuity', opts['title-zh'] ?? '会话连续性'),
   description: localizedText(
-    opts['description-en'] ?? 'Continue unfinished work in a new session in the same workspace. Hand off automatically or run /handoff, choose or inherit the model and agent preset, and search the conversation transcript.',
-    opts['description-zh'] ?? '在同一工作目录的新会话中继续未完成的任务。支持自动交接或手动执行 /handoff，可选择或继承模型与模式，并检索会话转录。',
+    opts['description-en'] ?? 'Maintain work across DeepSeek Harness sessions with recoverable handoff, verified background worker delivery, searchable source transcripts, optional document filling, and content redaction.',
+    opts['description-zh'] ?? '通过可恢复的会话交接、经核验的后台子代理回传、可检索转录、可选文档填充与内容脱敏，在 DeepSeek Harness 会话间延续工作。',
   ),
   ...(icon ? { icon } : {}),
   ...(homepage ? { homepage } : {}),

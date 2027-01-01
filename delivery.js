@@ -98,6 +98,19 @@ function backgroundChanges(record) {
   }
   return {
     accepts({ type, data, surfaceOp }) {
+      if (type === 'subagent/catalog') {
+        const localMode = data.mode === 'one-shot' || data.mode === 'continuable'
+        const localVersion = [0, 1, 3].includes(data.version)
+        if (!localVersion || !localMode || typeof data.childId !== 'string' || data.childId === '' ||
+            !Number.isSafeInteger(data.childCreatedAt) || data.childCreatedAt < 0 ||
+            (data.mode === 'continuable' && typeof data.label !== 'string') ||
+            (data.version === 3 && (data.mode !== 'continuable' || typeof data.name !== 'string'))) return false
+        // A local worker can hand its task to a replacement sibling after the
+        // root checkpoint. The parent catalog entry establishes that identity
+        // before its Team updates and settlement message arrive.
+        ids.add(data.childId)
+        return true
+      }
       if (type === 'team/task') {
         const task = data.task
         return data.version === 2 && data.teamId === record.source && typeof task?.id === 'string' && task.id &&

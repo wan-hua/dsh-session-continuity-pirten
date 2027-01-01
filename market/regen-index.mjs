@@ -24,7 +24,7 @@ const defaults = {
     zh: 'Santuo 发布给 DeepSeek Harness 的插件。',
   },
   plugin: {
-    title: { en: 'Session Handoff', zh: '会话交接' },
+    title: { en: 'Session Continuity', zh: '会话连续性' },
   },
 }
 
@@ -45,6 +45,7 @@ const args = [
   '--version', pkg.version,
   '--source', 'npm',
   '--category', 'session',
+  '--url', 'https://github.com/wan-hua/dsh-session-continuity-pirten',
   '--index-title', indexTitleEn,
   '--index-title-zh', indexTitleZh,
   '--title-en', oldPlugin?.title?.en ?? defaults.plugin.title.en,

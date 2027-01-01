@@ -5,6 +5,7 @@ node_modules/
 .dsh/
 .tmp/
 .research/
+.codegraph/
 
 # 编辑器 / 系统
 .vscode/

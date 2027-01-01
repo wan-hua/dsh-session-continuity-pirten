@@ -1,7 +1,7 @@
 {
   "name": "dsh-handoff-session",
   "version": "0.12.0",
-  "description": "DeepSeek Harness automatically hands off unfinished work when the output token limit cuts a reply short or the server requires a new session due to turn or context limits. Pick or inherit the next model and agent preset, use /handoff, view read-only usage diagnostics, and export searchable transcripts.",
+  "description": "DeepSeek Harness session continuity with recoverable automatic and manual handoff, verified background worker delivery, searchable source transcripts, optional document filling, and content redaction.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -73,10 +73,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/BlueOcean3214/dsh-handoff-session.git"
+    "url": "git+https://github.com/wan-hua/dsh-session-continuity-pirten.git"
   },
-  "homepage": "https://github.com/BlueOcean3214/dsh-handoff-session#readme",
+  "homepage": "https://github.com/wan-hua/dsh-session-continuity-pirten#readme",
   "bugs": {
-    "url": "https://github.com/BlueOcean3214/dsh-handoff-session/issues"
+    "url": "https://github.com/wan-hua/dsh-session-continuity-pirten/issues"
   }
 }

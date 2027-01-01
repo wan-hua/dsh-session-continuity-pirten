@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { apply, Config } from './index.js'
+import { changedSource } from './delivery.js'
 import { isNaturalStop } from './session-fill.js'
 import { runHandoffLifecycleSelftest } from './handoff-lifecycle-selftest.mjs'
 
@@ -23,6 +24,23 @@ assert.ok(!Object.hasOwn(defaults, 'sessionFillSubagents'))
 assert.ok(!Object.hasOwn(defaults, 'handoffPrompt'))
 assert.equal(defaults.autoArchiveOldSession, true)
 assert.equal(defaults.limitWorkerMode, 'wait')
+
+const workerSource = { source: 'root', background: { workers: [{ id: 'original-child' }] } }
+const replacementId = 'replacement-child'
+const replacementCatalog = {
+  type: 'subagent/catalog',
+  data: { version: 3, childId: replacementId, childCreatedAt: 1, mode: 'continuable', label: 'replacement', name: 'agent-2' },
+}
+const replacementTask = {
+  type: 'team/task',
+  data: { version: 2, teamId: 'root', task: { id: 'task-1', revision: 3, ownerId: replacementId, status: 'in_progress' } },
+}
+assert.equal(changedSource([replacementCatalog, replacementTask], workerSource), false,
+  'a catalogued local replacement and its task transfer are verified background activity')
+assert.equal(changedSource([replacementTask], workerSource), true,
+  'a task reassigned to an unregistered worker remains an unverified source change')
+assert.equal(changedSource([{ ...replacementCatalog, data: { ...replacementCatalog.data, mode: 'external' } }], workerSource), true,
+  'an external child cannot enter a local background roster from a catalog event')
 if (Config === undefined) {
   assert.throws(() => import.meta.resolve('@deepseek-ai/schemastery'), { code: 'ERR_MODULE_NOT_FOUND' })
   console.warn('selftest: skipped native Config defaults, volatile fields and validation (@deepseek-ai/schemastery not installed)')
