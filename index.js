@@ -1,5 +1,5 @@
 /**
- * Session Handoff — Host half of the DeepSeek Harness plugin.
+ * Session Continuity — Host half of the DeepSeek Harness plugin.
  *
  * It handles handoff and optional pi-ai request processing:
  *  1. folds each Session log into a small diagnostic projection (turn, step,
@@ -140,7 +140,7 @@ const LABELS = {
     subagentTakeoverIntro: '以下任务未确认完成。先核对进度和运行状态，打断请求不代表已经停止；不要重复派工。仅在确认已停止、仍需接手且信息充分时，才用 `subagent` 继续未完成部分。',
   },
   en: {
-    title: 'Session Handoff',
+    title: 'Session Continuity',
     createdAt: 'Created',
     fromSession: 'From session',
     turnStep: 'Turn / step',
@@ -1369,7 +1369,7 @@ async function performHandoff(options) {
   if (sessionController === undefined
     || typeof sessionController.create !== 'function'
     || typeof sessionController.prompt !== 'function') {
-    throw new Error('session_handoff needs the DSH sessionController service (create/prompt), which this DSH build does not expose. Update dsh-handoff-session; if it is already the latest version, this DSH release is not supported yet.')
+    throw new Error('session_handoff needs the DSH sessionController service (create/prompt), which this DSH build does not expose. Update dsh-session-continuity-pirten; if it is already the latest version, this DSH release is not supported yet.')
   }
 
   const { workspace, sameDirectory } = workspaceFor(ctx, session.id, cwd)

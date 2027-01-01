@@ -1,5 +1,5 @@
 /**
- * Session Handoff — Client half.
+ * Session Continuity — Client half.
  *
  * The composer button shows handoff status and read-only counts from the
  * Host projection. Manual handoffs run /handoff without touching the composer.
@@ -8,7 +8,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-handoff-session',
+  id: 'dsh-session-continuity-pirten',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -250,7 +250,7 @@ window.__ModuleLoader__.load({
         subagentChars: 'Task or progress excerpt length',
         excerptHint: '200 to 8,000 characters per field.',
         settingsLoading: 'Loading settings…',
-        settingsUnavailable: 'Settings unavailable. Check that the Session Handoff component is enabled.',
+        settingsUnavailable: 'Settings unavailable. Check that the Session Continuity component is enabled.',
         readOnly: 'These settings are read-only.',
         badDir: 'Enter a handoff directory.',
         changedElsewhere: 'Settings changed elsewhere. Discard changes to edit the latest values.',
@@ -1053,7 +1053,7 @@ window.__ModuleLoader__.load({
           })
           ctx.inject(['configForms'], child => {
             child.slots.inject('plugins.bundle.config', () => child.slots.register(
-              { name: 'plugins.bundle.config', key: 'dsh-handoff-session' },
+              { name: 'plugins.bundle.config', key: 'dsh-session-continuity-pirten' },
               () => h(HandoffSettings, { form: child.configForms.get('session-handoff'), t }),
             ))
           })

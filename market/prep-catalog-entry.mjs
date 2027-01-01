@@ -2,7 +2,7 @@
 // 生成 awesome-dsh-plugin 的收录条目文件，并把 GitHub 仓库信息写回 package.json。
 //
 // 用法：
-//   node market/prep-catalog-entry.mjs --owner <你的 GitHub 用户名> [--repo dsh-handoff-session] [--dry-run]
+//   node market/prep-catalog-entry.mjs --owner <你的 GitHub 用户名> [--repo dsh-session-continuity-pirten] [--dry-run]
 //
 // 产物：market/submission/<owner>__<repo>.yml
 //   → 把这个文件原样提交到 awesome-dsh-plugin 仓库的 data/plugins/ 下即可（一个 PR 只加这一个文件）。

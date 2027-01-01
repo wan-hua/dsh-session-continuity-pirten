@@ -1,5 +1,5 @@
 {
-  "name": "dsh-handoff-session",
+  "name": "dsh-session-continuity-pirten",
   "version": "0.12.0",
   "description": "DeepSeek Harness session continuity with recoverable automatic and manual handoff, verified background worker delivery, searchable source transcripts, optional document filling, and content redaction.",
   "type": "module",

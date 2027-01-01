@@ -1,6 +1,6 @@
 - insert:
     - id: session-handoff
-      name: 'dsh-handoff-session'
+      name: 'dsh-session-continuity-pirten'
       config:
         # Main and local child sessions count independently. Each extra step calls the model.
         sessionFillEnabled: false

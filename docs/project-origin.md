@@ -10,13 +10,13 @@
 
 - 项目名称：**DSH Session Continuity**
 - GitHub 仓库：[wan-hua/dsh-session-continuity-pirten](https://github.com/wan-hua/dsh-session-continuity-pirten)
-- npm 包名和 DSH 插件 ID：`dsh-handoff-session`
+- npm 包名和 DSH 插件 ID：`dsh-session-continuity-pirten`
 
-GitHub 项目名称用于标识当前独立维护的代码库。npm 包名和插件 ID 暂时保留，以兼容已有安装、配置与市场索引。
+GitHub 仓库、npm 包名和 DSH 插件 ID 统一使用当前项目名称。旧 npm 包 `dsh-handoff-session` 保留既有发布记录，不再作为当前项目的安装名。
 
 ## 市场条目
 
-既有公开目录条目仍关联原 `BlueOcean3214/dsh-handoff-session` 仓库，显示名为 **Session Handoff**。本次迁移没有代替目录维护者改动该条目，也没有发布 npm 新版本。要把公开目录链接切到当前仓库，需后续单独更新目录条目。
+既有公开目录条目仍关联原 `BlueOcean3214/dsh-handoff-session` 仓库和旧 npm 包，显示名为 **Session Handoff**。当前包及插件 ID 已独立更名为 `dsh-session-continuity-pirten`。本次未改动由目录维护者管理的条目。
 
 ## 当前范围
 

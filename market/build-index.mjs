@@ -9,8 +9,8 @@
  *
  * 用法：
  *   node market/build-index.mjs
- *   node market/build-index.mjs --name dsh-handoff-session --url https://github.com/wan-hua/dsh-session-continuity-pirten
- *   node market/build-index.mjs --name dsh-handoff-session --source git --url https://github.com/wan-hua/dsh-session-continuity-pirten
+ *   node market/build-index.mjs --name dsh-session-continuity-pirten --url https://github.com/wan-hua/dsh-session-continuity-pirten
+ *   node market/build-index.mjs --name dsh-session-continuity-pirten --source git --url https://github.com/wan-hua/dsh-session-continuity-pirten
  *   node market/build-index.mjs --check --validator <path-to-@deepseek-ai/dsh-plugin-market-index/lib/index.js>
  *
  * 常用参数：

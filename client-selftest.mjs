@@ -58,7 +58,7 @@ globalThis.window = {
 new Function('window', source)(globalThis.window)
 
 if (loaded === undefined) throw new Error('client module did not call __ModuleLoader__.load')
-if (loaded.id !== 'dsh-handoff-session') throw new Error(`unexpected module id: ${loaded.id}`)
+if (loaded.id !== 'dsh-session-continuity-pirten') throw new Error(`unexpected module id: ${loaded.id}`)
 
 const moduleFace = loaded.factory((specifier) => {
   if (specifier === 'react') return React
