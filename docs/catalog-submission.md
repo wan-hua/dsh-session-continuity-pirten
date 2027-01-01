@@ -1,5 +1,7 @@
 # 上架官方目录（awesome-dsh-plugin）操作手册
 
+> 归档说明：以下操作记录针对最初的 `BlueOcean3214/dsh-handoff-session` 仓库及其已合并的官方目录条目。当前 GitHub 项目为 `wan-hua/dsh-session-continuity-pirten`。既有市场条目本次未迁移，文中的旧仓库创建和 PR 步骤不可直接照做。
+
 目标：让 `dsh-handoff-session` 出现在 **dsh-market 的「插件市场」面板** 和 **官方「发现」页** 里，任何人不用加索引源就能搜到、安装。
 
 这两处读的是同一份目录：`https://awesome-dsh-plugin.com/plugins.json`，由 `awesome-dsh-plugin/awesome-dsh-plugin` 仓库的 `data/plugins/*.yml` 生成。**给 dsh-market 提 PR 没有用**——那是市场客户端本身的源码仓库，它的目录是写死的（`dshmarket/lib/regions.js:70`）。
