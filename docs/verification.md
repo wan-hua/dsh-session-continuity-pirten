@@ -2,6 +2,21 @@
 
 > 从 README 拆出的历史验证记录。
 
+## 当前源码 · 上游 DSH 0.4.1-alpha.2
+
+- 从上游 `dsh-v0.4.1-alpha.2`（`361c7c02f1`）隔离 worktree 构建，`pnpm run build:artifacts` 为 10/10、`pnpm run build:check` 为 2/2 门禁通过。插件 Host 集成测试在隔离 JSONL 工作区和离线模型中运行，未使用用户会话或外部模型。
+- 顶层普通交接、spawn/fork 与插件重载、迟到用户输入、跨跳、输出截断、失败恢复、Timeline/子代理树、会话填充以及 PTC 网关测试均通过。已按最新 Cordis 的 `ctx.plugin()` Fiber 语义调整自测。
+- `async-host-selftest.mjs --worker-handoff` 确认最新上游没有 `snapshotDelegationPolicy` / `snapshotDelegationPolicyFor` 时，替换操作会被拒绝且不会启动第二个子代理。带委派策略 API 的 Host 专用成功路径没有在这份上游源码上执行。
+- 最新 DSH 的 `evaluatePluginCompatibility` 接受 `0.4.1-alpha.2` 清单，并拒绝 `0.5.0-alpha.1`。
+- 未用真实 DSH Desktop `0.4.1-alpha.2` 验证 GUI 面板注入或会话跳转。
+
+## 当前工作区改动 · 子代理历史策略
+
+- `node subagent-history-selftest.mjs` 通过，覆盖 fork 请求重定向到 spawn、设置动态切换、外部历史 provider 拒绝、spawn 缺失时拒绝，以及插件卸载恢复原方法。
+- 对 `index.js`、`subagent-history.js`、`async-host-selftest.mjs`、`client.js` 分别运行 `node --check`，并运行插件基础/客户端自测，均通过。
+- 使用本机安装版 DSH Desktop 的隔离 Host 和离线模型运行 `async-host-selftest.mjs --fork` 与 `--fresh-subagents`，两项均通过。关闭设置时保留 `fork` 的继承边界；开启设置后 fork 请求改走 spawn，子 Session 的 `inheritedEventCount` 为 0，且父历史哨兵不在子 Session 事件中。
+- 未在真实 DSH Desktop GUI 中验证设置面板的实际显示或通过面板保存配置。
+
 ## 0.10.2 · DSH 0.4.0-rc.1
 
 - 桌面版 `evaluatePluginCompatibility` 对旧清单报版本不兼容，对本地 0.10.2 清单通过，无需豁免。市场索引仍描述已发布的 npm 版本。

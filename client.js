@@ -102,6 +102,8 @@ window.__ModuleLoader__.load({
         wait: '等待子代理完成后交接',
         background: '先交接，子代理后台继续',
         limitWorkerHint: '后台模式让新会话先接手，原会话保留本地子代理并转交结果。无法确认运行状态时仍会等待。',
+        disableSubagentHistoryInheritance: '阻止子代理继承父会话历史',
+        subagentHistoryHint: '本地 fork 子代理改用 spawn 新会话，并要求任务提示自包含。继承型外部提供方会被阻止启动。普通会话 fork 不受影响。',
         upstreamWorkers: '原会话子代理',
         upstreamTasks: '原会话共享任务',
         upstreamRunning: '后台交接中',
@@ -231,6 +233,8 @@ window.__ModuleLoader__.load({
         wait: 'Wait for subagents to finish',
         background: 'Hand off first, keep subagents running',
         limitWorkerHint: 'In background mode the new session starts first. The source keeps local subagents and relays results. If their activity cannot be verified, handoff still waits.',
+        disableSubagentHistoryInheritance: 'Prevent subagents inheriting parent history',
+        subagentHistoryHint: 'Local fork subagents are routed through spawn with a self-contained task reminder. History-inheriting external providers are blocked. Ordinary Session forks are unaffected.',
         upstreamWorkers: 'Source subagents',
         upstreamTasks: 'Source shared tasks',
         upstreamRunning: 'Background handoff in progress',
@@ -305,7 +309,8 @@ window.__ModuleLoader__.load({
 
       // Fence the whole edit against the revision the user actually saw.
       const base = draft?.base ?? current
-      const saved = { limitWorkerMode: 'wait', sessionFillEnabled: false, sessionFillThreshold: 20, contentRedactionEnabled: false, ...base.value }
+      const saved = { limitWorkerMode: 'wait', sessionFillEnabled: false, sessionFillThreshold: 20,
+        contentRedactionEnabled: false, disableSubagentHistoryInheritance: false, ...base.value }
       const changes = draft?.changes ?? {}
       const values = { ...saved, ...changes }
       // Preserve a hidden fill target draft until the user re-enables session fill.
@@ -379,6 +384,7 @@ window.__ModuleLoader__.load({
             toggle('transcriptToolOutput', 'toolOutputHint'), toggle('transcriptReasoning')),
           section('subagentGroup',
             row('limitWorkerMode', select('limitWorkerMode', [['wait', t('wait')], ['background', t('background')]]), 'limitWorkerHint'),
+            toggle('disableSubagentHistoryInheritance', 'subagentHistoryHint'),
             row('subagents', select('subagents', ['off', 'keep', 'interrupt'].map(key => [key, t(key)])), 'subagentsHint'),
             toggle('subagentTakeover'),
             row('subagentMaxItems', number('subagentMaxItems', 0, 50), 'itemsHint'),

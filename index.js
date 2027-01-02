@@ -24,6 +24,7 @@ import { installContentRedaction } from './content-redaction.js'
 import { boundedPrompt, checkpoint, digest, evidenceTool, sessionLimit } from './checkpoint.js'
 import { changedSource, deliver, flush, observeStart, recover, reserve, sourceRecord } from './delivery.js'
 import { backgroundRoster, settleBackground } from './background.js'
+import { installFreshSubagentPolicy } from './subagent-history.js'
 
 const PROJECTION_KEY = 'sessionHandoffPressure'
 const TOOL_NAME = 'session_handoff'
@@ -54,6 +55,7 @@ const DEFAULTS = Object.freeze({
   transcriptToolOutput: true,
   subagents: 'interrupt',
   subagentTakeover: true,
+  disableSubagentHistoryInheritance: false,
   subagentMaxItems: 8,
   subagentChars: 900,
 })
@@ -88,6 +90,7 @@ async function loadConfigSchema() {
     transcriptToolOutput: Schema.boolean(),
     subagents: Schema.union([...SUBAGENT_MODES]),
     subagentTakeover: Schema.boolean(),
+    disableSubagentHistoryInheritance: Schema.boolean(),
     subagentMaxItems: Schema.natural().max(50),
     subagentChars: Schema.natural().min(200).max(8000),
   }
@@ -225,6 +228,7 @@ function normalizeConfig(raw) {
     transcriptToolOutput: input.transcriptToolOutput !== false,
     subagents: subagentMode,
     subagentTakeover: input.subagentTakeover !== false,
+    disableSubagentHistoryInheritance: input.disableSubagentHistoryInheritance === true,
     subagentMaxItems: Math.round(clamp(finite(input.subagentMaxItems, DEFAULTS.subagentMaxItems), 0, 50)),
     subagentChars: Math.round(clamp(finite(input.subagentChars, DEFAULTS.subagentChars), 200, 8000)),
   }
@@ -2053,6 +2057,8 @@ export async function apply(ctx, rawConfig) {
         ctx.logger?.warn?.(`session-handoff: ${label} could not be registered on this DSH build (${String(error)}); continuing without it`)
       }
     }
+
+    install('fresh subagent Sessions', () => installFreshSubagentPolicy(ctx, getConfig))
 
     let fill
     const parked = new Set()

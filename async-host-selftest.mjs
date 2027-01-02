@@ -28,7 +28,8 @@ const ctx = new Context()
 const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
 await mkdir(tmp, { recursive: true })
 const cwd = await mkdtemp(join(tmp, 'handoff-async-'))
-const provider = process.argv.includes('--fork') ? 'fork' : 'spawn'
+const freshSubagents = process.argv.includes('--fresh-subagents')
+const provider = freshSubagents || process.argv.includes('--fork') ? 'fork' : 'spawn'
 const race = process.argv.includes('--team-race')
 const reload = process.argv.includes('--reload')
 const lateUser = process.argv.includes('--late-user')
@@ -43,7 +44,8 @@ const workerHandoff = process.argv.includes('--worker-handoff') || workerHandoff
   workerHandoffReload || workerHandoffRootActive || workerHandoffParentOffline
 const outputLimit = process.argv.includes('--output-limit')
 const retry = process.argv.includes('--retry')
-const settings = { language: 'en', handoffDir: join(cwd, 'handoffs'), limitWorkerMode: 'background', autoArchiveOldSession: true }
+const settings = { language: 'en', handoffDir: join(cwd, 'handoffs'), limitWorkerMode: 'background', autoArchiveOldSession: true,
+  disableSubagentHistoryInheritance: freshSubagents }
 const text = text => ({ type: 'text', text })
 const marker = 'LATE_PARSER_RESULT_42'
 const lateHuman = 'LATE_HUMAN_INPUT_STAYS_ON_A'
@@ -215,7 +217,30 @@ async function test() {
     if (!ended.length) failed.reject(new Error('Archived A while its original child was running'))
     archived.resolve()
   })
-  fiber = await ctx.plugin(plugin, settings)
+  fiber = ctx.plugin(plugin, settings)
+  await fiber
+  if (freshSubagents) {
+    root = await create('root')
+    const parentHistory = 'PARENT_HISTORY_MUST_NOT_REACH_FRESH_SUBAGENT'
+    root.followup(createUserMessage({ content: [text(parentHistory)], source: { kind: 'user', rpcId: 'seed-parent-history' } }))
+    await root.whenIdle()
+    const activation = await tree.startActivation({ provider: 'fork', label: 'Fresh child', parent: root,
+      delivery: 'parent', signal: new AbortController().signal, prompt: [text('Complete this self-contained task.')] })
+    const child = ctx.get('agents').get(activation.childId)
+    assert.ok(child)
+    await running.promise
+    assert.equal(child.session.inheritedEventCount, 0, 'the original fork request is redirected to a fresh Session')
+    const childEvents = child.session.snapshotEvents()
+    assert.equal(childEvents.some(event => JSON.stringify(event).includes(parentHistory)), false,
+      'no parent Session event is copied into the child')
+    assert.match(childEvents.filter(event => event.type === 'user/message')
+      .flatMap(event => event.data.content.map(block => block.text ?? '')).join('\n'),
+    /fresh subagent Session with no inherited parent conversation history/)
+    release.resolve()
+    await activation.result
+    console.log('async-host-selftest: ok', { freshSubagents: true })
+    return
+  }
   if (workerHandoff && (typeof tree.snapshotDelegationPolicy !== 'function' ||
       typeof tree.snapshotDelegationPolicyFor !== 'function')) {
     root = await create('root')
@@ -266,6 +291,8 @@ async function test() {
   } else {
     old = await tree.startActivation({ provider, label: 'Parser', parent: root, delivery: 'parent', signal, prompt: [text('verify parser')] })
     child = ctx.get('agents').get(old.childId)
+    if (provider === 'fork' && !freshSubagents) assert.ok(child.session.inheritedEventCount > 0,
+      'the disabled setting keeps the fork provider history behavior')
   }
   if (!workerHandoffParentOffline) await running.promise
   active = await team.updateTask(child, { taskId: task.id, expectedRevision: task.revision, action: 'claim' })
@@ -375,11 +402,13 @@ async function test() {
       assert.ok(latePath, 'late worker messages are durably attached to the pending child marker')
       assert.match(await readFile(latePath, 'utf8'), new RegExp(lateWorkerNote))
       await fiber.dispose()
-      fiber = await ctx.plugin(plugin, settings)
+      fiber = ctx.plugin(plugin, settings)
+      await fiber
       replacementActivationGate.resolve()
     } else if (workerHandoffReload) {
       await fiber.dispose()
-      fiber = await ctx.plugin(plugin, settings)
+      fiber = ctx.plugin(plugin, settings)
+      await fiber
       release.resolve()
       await old.result
     }
@@ -418,14 +447,15 @@ async function test() {
   async function remount(config) {
     await ctx.get('sessions').flush(root.session)
     await fiber.dispose()
-    fiber = await ctx.plugin(plugin, config)
+    fiber = ctx.plugin(plugin, config)
+    await fiber
     await new Promise(resolve => setImmediate(resolve))
   }
   if (reload) await remount(settings)
   if (lateUser) {
     root.followup(createUserMessage({ content: [text(lateHuman)], source: { kind: 'user', rpcId: 'late-human-input' } }))
     await new Promise(resolve => setImmediate(resolve))
-    assert.equal(root.inbox.hasPending, true, 'late human input must remain queued on A')
+    assert.equal(rootCalls, 0, 'the handoff gate must stop a newly claimed turn before it requests the model')
   }
   if (multiHop) {
     const second = await ctx.get('tools').get('session_handoff', b).execute({ summary: 'Continue from B', nextPrompt: 'Resume' }, { agent: b, signal })

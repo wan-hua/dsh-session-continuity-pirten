@@ -38,6 +38,8 @@
         # At a limit, wait for the tree (default) or start the new Session
         # first while eligible local workers finish in the background.
         limitWorkerMode: wait
+        # Route local history-inheriting subagent starts through spawn instead.
+        disableSubagentHistoryInheritance: false
         # off = no detail snapshots, keep = document only, interrupt = also request
         # interruption after saving the index for manual handoffs.
         subagents: interrupt

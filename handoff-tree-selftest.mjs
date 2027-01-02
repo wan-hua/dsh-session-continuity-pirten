@@ -121,7 +121,8 @@ async function test() {
   ctx.on('workspace/session-archived', () => archived.resolve())
   const settings = { language: 'en', handoffDir, subagentMaxItems: 0, subagentChars: 250 }
   if (longChild) settings.stepsThreshold = 1 // A saved legacy threshold must not restart the child.
-  const fiber = await ctx.plugin(plugin, settings)
+  const fiber = ctx.plugin(plugin, settings)
+  await fiber
   root = await create('root')
   const now = Date.now()
   await timeline.append(root.session, 'plugin:timeline/tree', { version: 1, sessionId: root.id, callId: 'original',

@@ -4,7 +4,18 @@
 
 ## 发布准备状态
 
-当前发布：`dsh-session-continuity-pirten@0.12.0`（2027-01-01 08:51 UTC，首次以新包名发布）
+当前发布：`dsh-session-continuity-pirten@0.12.1`（2027-01-02 01:59 UTC，新增上游 DSH 0.4.1-alpha.2 兼容声明）
+
+## 0.12.1
+
+- 将 `engines.dsh` 扩展到上游 DSH `0.4.1-alpha.2`，并将 0.5.0 预发布版排除在兼容范围之外。
+- 最新上游 Host 的顶层交接、后台回传、会话填充和 PTC 路径通过隔离离线集成测试。由于该 Host 没有委派策略快照与恢复 API，替换在途子代理仍会安全拒绝，原子代理保持运行。
+- DSH `ctx.plugin()` 返回可等待的 Fiber。Host 自测改为先保存 Fiber 再等待，使重载测试能在最新版 DSH 中正确释放插件。
+
+## 后续工作区改动（未发布）
+
+- 新增「阻止子代理继承父会话历史」设置。开启后，继承型本地子代理请求改走 `spawn`，继承型外部 provider 在调用边界被拒绝；普通 Session fork 不在插件拦截范围内。
+- 该功能通过包装当前 DSH 的共享 `subagents.startActivation` 方法实现，因为现有 Host API 没有 per-activation 历史策略。若 Host 不允许替换该方法，插件会记录警告，用户应先核对 Host 兼容性。
 
 当前项目以 **DSH Session Continuity** 名称维护在 [wan-hua/dsh-session-continuity-pirten](https://github.com/wan-hua/dsh-session-continuity-pirten)，npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`。来源声明见[项目来源与沿革](project-origin.md)。
 

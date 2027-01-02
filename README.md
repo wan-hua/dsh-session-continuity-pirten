@@ -12,7 +12,8 @@
 
 - **自动接续**：网关因轮次或上下文上限要求新开会话时自动交接；单次回复达到输出上限被截断时，新会话可参考已输出的文本继续。
 - **沿用原时间线**：先把 Timeline 写入新会话并核对，再投递首条消息。沿用原任务树和任务 ID，不让模型按摘要重建。
-- **子任务可接续**：自动达限时默认等待子代理完成，也可先切到新会话，让本地子代理在原会话继续，完成后回传结果。
+- **子任务可接续**：自动达限时默认等待子代理完成，也可先切到新会话，让本地子代理在原会话继续，完成后回传结果。显式替换仍在运行的子代理需要 DSH Host 提供委派策略快照与恢复接口。
+- **可选的新子代理会话**：开启「阻止子代理继承父会话历史」后，继承型本地子代理调用会转为 `spawn` 新会话；继承型外部 provider 会被安全拒绝。
 - **新会话的模式和模型**：可在面板或命令中指定，默认继承当前会话。
 - **手动交接**：点击「现在交接」直接执行 `/handoff`，不向旧会话发送聊天消息。
 - **按需查证**：交接文档保留任务状态和验证记录，细节可按需检索转录，不把整段历史塞进新会话。
@@ -20,9 +21,9 @@
 
 ## 安装
 
-在 DSH 的「插件 → 添加插件」中选择本项目根目录即可安装本地版，无需编译。npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`，可运行 `npm install dsh-session-continuity-pirten` 或 `dsh plugin add dsh-session-continuity-pirten` 安装。已有公开市场条目仍叫 **Session Handoff**，对应旧包 `dsh-handoff-session`，暂未迁移。DSH 0.4 请使用 0.12.0 或更新版本。
+在 DSH 的「插件 → 添加插件」中选择本项目根目录即可安装本地版，无需编译。npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`，可运行 `npm install dsh-session-continuity-pirten` 或 `dsh plugin add dsh-session-continuity-pirten` 安装。已有公开市场条目仍叫 **Session Handoff**，对应旧包 `dsh-handoff-session`，暂未迁移。`0.12.1` 增加了上游 DSH `0.4.1-alpha.2` 的兼容声明。
 
-支持 DSH `>=0.2.0-rc.2 <0.4.0-0 || ^0.4.0-rc.1`。
+支持 DSH `>=0.2.0-rc.2 <0.4.0-0 || ^0.4.0-rc.1 || >=0.4.1-alpha.2 <0.5.0-0`。
 
 ## 使用
 
@@ -118,6 +119,7 @@
 | `language` | `zh` | 交接文档与提示语言（`zh` / `en`） |
 | `autoHandoff` | true | 自动交接策略开关；关闭后仍允许 `/handoff` 或面板按钮手动触发 |
 | `limitWorkerMode` | `wait` | 自动达限：`wait` 等原树结算；`background` 先接手，原树继续并回传 |
+| `disableSubagentHistoryInheritance` | false | 开启后，将继承型本地子代理调用路由到 DSH `spawn` 新会话；继承型外部 provider 会被阻止启动。普通顶层 Session fork 不受影响 |
 | `autoOpenNewSession` | true | 交接成功后自动切到新会话 |
 | `autoArchiveOldSession` | true | 交接成功后，等旧会话空闲再尝试归档 |
 | `transcript` | true | 另存可搜索的转录文件 |
@@ -129,6 +131,8 @@
 | `subagentMaxItems` | 8 | 直属子智能体详情上限（0..50），不裁掉各层待核实任务索引；不收集子智能体请设 `subagents: off` |
 | `subagentChars` | 900 | 每个子智能体任务/进度的字符上限 |
 
+「阻止子代理继承父会话历史」是插件提供的可选子代理策略。开启后，插件在 DSH 的 `subagents.startActivation` 入口检查 provider。声明继承上下文的本地 continuable provider（例如 `fork`）会改用 `spawn` 创建全新 Session，并在初始提示前加上无父会话历史的说明。继承型外部 provider 无法由插件安全清除其自行提供的历史，因此该调用会失败，不会启动。此功能不拦截 DSH 普通会话列表中的手动 Session fork，也不影响插件正常创建顶层交接目标。当前 DSH 没有 per-activation 历史策略 API，因此插件通过包装共享的 `startActivation` 方法实现；若某个 Host 不允许包装该方法，插件会记录警告，设置无法在该 Host 上强制生效。
+
 ## 交接产物
 
 - `handoff-<时间>-<随机短码>-<会话尾号>.md` 保存交接文档。DSH 0.4 在创建前写入预分配的目标 ID 和 `dsh-handoff:v1` 记录，包含续接文本、跨跳字段和快照位置。创建、投递和启动状态以原会话记录为准。文档可能包含任务原文与工具结果，请妥善保护。
@@ -138,7 +142,7 @@
 
 ## `/handoff` 与工具参数
 
-- `/handoff [--preset=<id>] [provider/model] [--] [续接指令]`：`--preset=<id>` 只在第一个参数位置指定 Agent 模式。仅当提供方已注册时，才将 `provider/model` 识别为模型。`/handoff src/main.js 继续检查` 会保留路径；若路径与提供方同名，用 `/handoff -- deepseek/notes.md 继续检查` 明确指定后面全是指令。在已登记的本地子代理会话中，命令会请求停止旧子代理并在原代理树内创建替代子代理，结果仍由原父会话收取，不会创建顶层会话。
+- `/handoff [--preset=<id>] [provider/model] [--] [续接指令]`：`--preset=<id>` 只在第一个参数位置指定 Agent 模式。仅当提供方已注册时，才将 `provider/model` 识别为模型。`/handoff src/main.js 继续检查` 会保留路径；若路径与提供方同名，用 `/handoff -- deepseek/notes.md 继续检查` 明确指定后面全是指令。在具备委派策略快照与恢复接口的 Host 上，已登记的本地子代理命令会请求停止旧子代理并在原代理树内创建替代子代理。上游 DSH `0.4.1-alpha.2` 不提供该接口，因此插件会拒绝替换并让原任务继续运行。
 - `session_handoff` 工具：`summary`、`nextPrompt` 必填；可选 `goal`、`completed`、`remaining`、`decisions`、`files`、`verification`、`reason`、`forceNew`、`agentPreset`、`model`，以及以下跨跳字段（字符串数组）。
 - `constraints`：首次填写全部有效约束，后续省略则继承，修正时整组替换，明确撤销全部时传 `[]`。`decisions` 仍用于本次决策说明。
 - `corrections`：只提供与任务有关的完整短消息原文。按本会话有请求 ID 的输入逐条核对，排除续接、继承和替换事件，未匹配则提示。`user` 来源本身不能证明真人身份。`rejected`：每项写清否决方案和理由，去重保留为历史记录。
@@ -147,18 +151,19 @@
 
 ## 兼容性与边界
 
-- 自动达限交接只作用于顶层会话。已登记的本地子代理可显式执行 `/handoff` 或调用 `session_handoff`，在原父会话的代理树内创建替代子代理；子代理不会按本地轮数或步数自动续开。
+- 自动达限交接只作用于顶层会话。子代理不会按本地轮数或步数自动续开。替换仍在运行的子代理要求 Host 暴露委派策略快照与恢复 API。上游 DSH `0.4.1-alpha.2` 未提供这些 API，因此显式替换会安全拒绝并保留原任务。
+- 「阻止子代理继承父会话历史」只拦截 DSH 子代理服务的继承型 provider。它把本地 continuable provider 路由到 `spawn`，并阻止无法由插件清除上下文的继承型外部 provider。普通会话界面的 Session fork 不受此设置控制。
 - 会话填充使用宿主的回复提交事件，兼容原有轮次收尾事件。模型需支持工具调用，不要求 pi-ai 适配器。标题生成等辅助请求不作为会话步骤。
 - 对使用 pi-ai 的 PTC 交接目标，已具备完全访问权限或会话明确禁用审批时，模型看到的 `run_code` 声明会省略不适用的提权参数；PTC 补步也省略这两项。此处理独立于内容脱敏，不修改已提交的工具调用、宿主校验或权限。
 - DSH 0.4 按来源会话的工作区归属交接，不按路径猜测。切换过工作目录时保留当前目录，未分组的会话仍不分组。旧版保留按目录匹配工作区和读取投影的兼容逻辑。
 - 自动归档使用 DSH 原生归档功能，归档后会取消旧会话的置顶，不会删除历史记录。待处理用户输入、快照后的任务修改、讨论和暂停/继续请求会阻止归档；已核验并送达的子代理回传、单独的 Timeline 后台报告和异步工作区变更统计不会。
-- 在途本地子代理可交接到替代子代理的 Host 必须支持委派策略快照和恢复；缺少此能力时，插件会拒绝启动替代任务并保留原任务。
+- 在途本地子代理可交接到替代子代理的 Host 必须支持委派策略快照和恢复；缺少此能力时，插件会拒绝启动替代任务并保留原任务。上游 DSH `0.4.1-alpha.2` 尚未提供这组 API。
 - 自动或手动交接成功后，会通过运行时 park 阻止旧会话处理新工作；这不是物理销毁，也不保证旧会话不可复活。已启动且不配合取消的外部副作用无法撤销，交接前应避免启动不可回滚的操作。
 - 工作目录、转录、文档目录等行为细节与实际运行差异见 [验证记录](docs/verification.md)；发布/索引/官方目录流程见 [发布记录](docs/releases.md)。
 
 ## 开发与自测
 
-先安装开发依赖，否则 Host 自测会跳过原生配置校验。
+先安装开发依赖，否则 Host 自测会跳过原生配置校验。最新版上游 DSH `0.4.1-alpha.2` 可运行顶层和通用 Host 测试。`--worker-handoff` 在缺少委派策略 API 的 Host 上验证安全拒绝；成功替换子代理的其余场景需要带该 API 的 Host 构建。
 
 ```powershell
 npm install --ignore-scripts --no-package-lock
@@ -182,19 +187,21 @@ node timeline-selftest.mjs
 node handoff-tree-selftest.mjs  # 需安装版 DSH，使用隔离目录和离线模型
 node handoff-tree-selftest.mjs --reload  # 子代理仍在运行时重载插件
 node background-delivery-selftest.mjs
+node subagent-history-selftest.mjs  # 新建 Session 策略重定向、外部 provider 拒绝与卸载恢复
 node relay-selftest.mjs
 node async-host-selftest.mjs  # 离线宿主：新会话先答复，子代理后完成
 node async-host-selftest.mjs --team-race
 node async-host-selftest.mjs --fork --reload
+node async-host-selftest.mjs --fresh-subagents  # 将 fork 请求改到 spawn，验证子 Session 没有父历史
 node async-host-selftest.mjs --late-user
 node async-host-selftest.mjs --multi-hop
-node async-host-selftest.mjs --worker-handoff  # 原会话等待子代理时，子代理交接并由新会话收到替代结果
-node async-host-selftest.mjs --worker-handoff-command  # 同一场景经本地子代理的 /handoff 命令执行
-node async-host-selftest.mjs --worker-handoff-retry  # 替代子代理首次启动失败后使用同一标记重试
-node async-host-selftest.mjs --worker-handoff-reload  # 子代理标记在插件重载后恢复
-node async-host-selftest.mjs --worker-handoff-root-active  # 原父会话首个模型步骤等待替代代理登记
-node async-host-selftest.mjs --worker-handoff-late-reload  # 替代启动期间重载后保留已排队的代理消息
-node async-host-selftest.mjs --worker-handoff-parent-offline  # 原直属父代理已退出时替代子代理挂到树根
+node async-host-selftest.mjs --worker-handoff  # 缺少策略快照 API 时验证安全拒绝且旧子代理继续运行
+node async-host-selftest.mjs --worker-handoff-command  # 需带策略快照 API 的 Host，验证子代理 /handoff 命令
+node async-host-selftest.mjs --worker-handoff-retry  # 需带策略快照 API 的 Host，验证替代代理启动失败后重试
+node async-host-selftest.mjs --worker-handoff-reload  # 需带策略快照 API 的 Host，验证插件重载恢复
+node async-host-selftest.mjs --worker-handoff-root-active  # 需带策略快照 API 的 Host，父会话等待替代代理登记
+node async-host-selftest.mjs --worker-handoff-late-reload  # 需带策略快照 API 的 Host，替代启动期间重载并保留排队消息
+node async-host-selftest.mjs --worker-handoff-parent-offline  # 需带策略快照 API 的 Host，父代理离线时挂到树根
 node async-host-selftest.mjs --output-limit  # 由真实 turn/end 截断事件触发
 node async-host-selftest.mjs --retry  # 目标停用，重新启用后恢复
 node ten-hop-selftest.mjs
