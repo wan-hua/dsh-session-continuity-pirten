@@ -129,6 +129,7 @@ clean.messages[0].content[0].text = 'new@example.test'
 assert.equal(llm.forAdapter(clean, pi).messages[0].content[0].text, '[EMAIL]')
 for (const [raw, expected] of [
   ['{"password":"fixture-value","unfinished":', '{"password":"[REDACTED]","unfinished":'],
+  ['{"databasePassword":"fixture-value"}', '{"databasePassword":"[REDACTED]"}'],
   ['{ "safe": 2 }', '{ "safe": 2 }'],
 ]) {
   const message = { role: 'assistant', source, content: [{ ...tool, arguments: raw }] }

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict'
 import { isSecretKey, redactText } from './redaction-rules.js'
 
 for (const key of ['apiKey', 'OPENAI_API_KEY', 'AUTH_TOKEN', 'refreshToken', 'AWS_SECRET_ACCESS_KEY',
-  'password', 'clientSecret', 'private-key', 'Authorization', '密码', '密钥']) assert.ok(isSecretKey(key), key)
+  'password', 'clientSecret', 'private-key', 'Authorization', '密码', '密钥', 'databasePassword', 'smtpPassword']) assert.ok(isSecretKey(key), key)
 for (const key of ['max_tokens', 'tokenCount', 'passwordHint', 'key', 'monkey', 'publicKey']) assert.ok(!isSecretKey(key), key)
+assert.equal(isSecretKey('nonsecret'), false)
 
 for (const [raw, expected] of [
+  ['nonsecret="smtpPassword=fixture-value"', 'nonsecret="smtpPassword=[REDACTED]"'],
+  ['{"databasePassword":"fixture-value","unfinished":', '{"databasePassword":"[REDACTED]","unfinished":'],
+  ['smtpPassword=fixture-value nonsecret=visible', 'smtpPassword=[REDACTED] nonsecret=visible'],
   ['OPENAI_API_KEY=only-for-tests', 'OPENAI_API_KEY=[REDACTED]'],
   ['密码：假密码，密钥=临时值', '密码：[REDACTED]'],
   ['tool --api-key "test key" --password=xyz', 'tool --api-key "[REDACTED]" --password=[REDACTED]'],

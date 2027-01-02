@@ -3,22 +3,33 @@ const field = /(?:api[ _-]?key|(?:access|refresh|auth|id|session|bearer|private)
 const key = new RegExp(`(?:^|[_-])${field.source}$`, 'i')
 
 export function isSecretKey(name) {
-  return key.test(name)
+  return key.test(name) || key.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
 }
 
 // Keep delimiters and escaped quotes intact in logs, JSON snippets and shell flags.
-const assignment = new RegExp(
-  String.raw`((?<![a-z0-9])${field.source}["']?\s*[:：=]\s*|--${field.source}[ \t]+)` +
-  String.raw`("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Bearer|Basic)[ \t]+[^\s,"';&}\]]+|[^\s"',;{}\[\]&]+)`, 'gi')
+const name = `([a-z0-9]*?${field.source})`
+const assignment = new RegExp(String.raw`(?<![a-z0-9])${name}["']?\s*[:：=]\s*|--${name}[ \t]+`, 'gi')
+const assignedValue = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:Bearer|Basic)[ \t]+[^\s,"';&}\]]+|[^\s"',;{}\[\]&]+/iy
+
+function redactAssignments(text, replace) {
+  let result = '', offset = 0
+  for (const match of text.matchAll(assignment)) {
+    if (match.index < offset || !isSecretKey(match[1] ?? match[2])) continue
+    const start = match.index + match[0].length
+    assignedValue.lastIndex = start
+    const value = assignedValue.exec(text)?.[0]
+    if (!value) continue
+    const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
+    const raw = quote ? value.slice(1, -1) : value
+    result += text.slice(offset, start) + quote + replace(raw) + quote
+    offset = start + value.length
+  }
+  return result + text.slice(offset)
+}
 
 export function redactText(text, replace = (_value, kind) => ({ email: '[EMAIL]', 'id-card': '[ID_CARD]', phone: '[PHONE]' }[kind] ?? secret)) {
-  return text
-    .replace(/-----BEGIN ((?:[A-Z0-9]+ )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g, value => replace(value))
-    .replace(assignment, (_, prefix, value) => {
-      const quote = value[0] === '"' || value[0] === "'" ? value[0] : ''
-      const raw = quote ? value.slice(1, -1) : value
-      return prefix + quote + replace(raw) + quote
-    })
+  const masked = text.replace(/-----BEGIN ((?:[A-Z0-9]+ )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g, value => replace(value))
+  return redactAssignments(masked, replace)
     .replace(/\b(Bearer[ \t]+)([\w.+/~=-]+)/gi, (_, prefix, value) => prefix + replace(value))
     .replace(/(\b[a-z][a-z\d+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(@)/gi, (_, prefix, value, suffix) => prefix + replace(value) + suffix)
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AIza)[\w-]{12,}/g, value => replace(value))
