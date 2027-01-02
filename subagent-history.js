@@ -60,8 +60,8 @@ export function installFreshSubagentPolicy(ctx, getConfig) {
 
     const original = service.startActivation
     const wrapper = async function (spec, ...rest) {
-      const config = getConfig()
-      if (config.disableSubagentHistoryInheritance !== true || !spec || typeof spec.provider !== 'string') {
+      const config = active ? getConfig() : undefined
+      if (config?.disableSubagentHistoryInheritance !== true || !spec || typeof spec.provider !== 'string') {
         return Reflect.apply(original, this, [spec, ...rest])
       }
 

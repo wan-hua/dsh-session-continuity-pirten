@@ -44,6 +44,17 @@ const spawn = { name: 'spawn', continuable: true, inheritsParentContext: false }
 }
 
 {
+  const f = fixture({ providers: [fork, spawn] })
+  const previous = f.service.startActivation
+  const later = function (...args) { return previous.apply(this, args) }
+  f.service.startActivation = later
+  f.dispose()
+  assert.equal(f.service.startActivation, later, 'preserve a later plugin wrapper')
+  assert.equal((await f.service.startActivation({ provider: 'fork' })).provider, 'fork',
+    'a retained wrapper must stop enforcing the policy after disposal')
+}
+
+{
   const f = fixture({ enabled: false, providers: [fork, spawn] })
   assert.equal((await f.service.startActivation({ provider: 'fork', prompt: [] })).provider, 'fork')
   f.config.disableSubagentHistoryInheritance = true
