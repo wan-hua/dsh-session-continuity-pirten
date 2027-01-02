@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, verifyWorkers, workerResults, workerResultText } from './workers.js'
+import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, verifyWorkers, workerResults, workerResultText } from '../lib/workers.js'
 
 const config = { language: 'zh', subagents: 'interrupt', subagentMaxItems: 2, subagentChars: 900 }
 const session = { id: 'root' }

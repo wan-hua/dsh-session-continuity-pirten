@@ -1,11 +1,11 @@
 // DSH 0.4, real agents and Team board, isolated JSONL store and offline model.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import * as plugin from './index.js'
+import * as plugin from '../../index.js'
+import { createTestDir, tmp } from '../temp.mjs'
 
 const { DSH_INSTALL_DIR, DSH_NODE_EXECUTABLE } = process.env
 if (!DSH_INSTALL_DIR) {
@@ -25,9 +25,7 @@ const load = createRequire(join(DSH_INSTALL_DIR, 'package.json'))
 const { Context } = load('@deepseek-ai/cordis')
 const { LlmAdapter, createUserMessage } = load('@deepseek-ai/dsh-llm')
 const ctx = new Context()
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'handoff-async-'))
+const { cwd, cleanupTemp } = createTestDir('handoff-async-')
 const freshSubagents = process.argv.includes('--fresh-subagents')
 const provider = freshSubagents || process.argv.includes('--fork') ? 'fork' : 'spawn'
 const race = process.argv.includes('--team-race')
@@ -357,6 +355,8 @@ async function test() {
     console.log('async-host-selftest: ok', { workerHandoffRootActive: true, rootCalls, replacementId: replacement.id })
     return
   }
+  // Only the output-limit fixture makes a real lead request to trigger handoff.
+  const expectedRootCalls = outputLimit ? 1 : 0
   if (outputLimit) {
     root.followup(createUserMessage({ content: [text('Continue the parser task')], source: { kind: 'user' } }))
   } else {
@@ -455,7 +455,7 @@ async function test() {
   if (lateUser) {
     root.followup(createUserMessage({ content: [text(lateHuman)], source: { kind: 'user', rpcId: 'late-human-input' } }))
     await new Promise(resolve => setImmediate(resolve))
-    assert.equal(rootCalls, 0, 'the handoff gate must stop a newly claimed turn before it requests the model')
+    assert.equal(rootCalls, expectedRootCalls, 'the handoff gate must stop a newly claimed turn before it requests the model')
   }
   if (multiHop) {
     const second = await ctx.get('tools').get('session_handoff', b).execute({ summary: 'Continue from B', nextPrompt: 'Resume' }, { agent: b, signal })
@@ -508,7 +508,7 @@ async function test() {
     : [[root.id, 'completed']])
   assert.equal(workspace.archivedSessionIds.includes(root.id), !lateUser)
   assert.equal(admissions.length, multiHop ? 2 : 1)
-  assert.equal(rootCalls, outputLimit ? 1 : 0)
+  assert.equal(rootCalls, expectedRootCalls)
   if (lateUser) {
     await root.whenIdle()
     const human = root.inbox.nextTurn.filter(m => m.source.kind === 'user')
@@ -561,5 +561,5 @@ try {
   for (const handle of handles.reverse()) await handle.dispose()
   await ctx.fiber.dispose()
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

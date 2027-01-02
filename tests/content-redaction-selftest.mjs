@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { installContentRedaction } from './content-redaction.js'
+import { installContentRedaction } from '../lib/content-redaction.js'
 
 class PiAiAdapter {}
 class DeepSeekAdapter {}

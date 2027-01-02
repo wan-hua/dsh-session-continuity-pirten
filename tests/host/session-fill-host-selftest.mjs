@@ -1,11 +1,11 @@
 // Real DSH drivers, registries, local children and persisted events; offline model and PTC runtime.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import * as plugin from './index.js'
+import * as plugin from '../../index.js'
+import { createTestDir, tmp } from '../temp.mjs'
 
 const home = process.env.DSH_INSTALL_DIR
 if (!home) {
@@ -31,9 +31,7 @@ const load = createRequire(join(home, 'package.json'))
 const { Context } = load('@deepseek-ai/cordis')
 const { LlmAdapter, createUserMessage } = load('@deepseek-ai/dsh-llm')
 const ctx = new Context()
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'session-fill-host-'))
+const { cwd, cleanupTemp } = createTestDir('session-fill-host-')
 await mkdir(join(cwd, 'docs'))
 const documents = [
   { path: 'README.md', offset: 1, text: 'Project overview from README.\nVerified local documentation.' },
@@ -231,5 +229,5 @@ try {
   await ctx.fiber.dispose()
   clearTimeout(timeout)
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

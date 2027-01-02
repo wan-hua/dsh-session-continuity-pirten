@@ -1,6 +1,6 @@
 import { posix, win32 } from 'node:path'
-import { validReply } from './checkpoint.js'
-import { isFillTool } from './session-fill.js'
+import { validReply } from '../lib/checkpoint.js'
+import { isFillTool } from '../lib/session-fill.js'
 
 const metrics = ['queueWaitMs', 'recoveryReads', 'recoveryReadMs', 'firstActionMs', 'workerWaitMs',
   'snapshotToQueueMs', 'firstReplyMs', 'firstToolMs', 'evidenceReads', 'evidenceErrors']

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { installFreshSubagentPolicy } from './subagent-history.js'
+import { installFreshSubagentPolicy } from '../lib/subagent-history.js'
 
 function fixture({ enabled = true, providers = [], present = true } = {}) {
   const registry = new Map(providers.map(provider => [provider.name, provider]))

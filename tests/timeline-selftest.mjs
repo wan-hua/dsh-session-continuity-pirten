@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { continuityText, transferTimeline } from './continuity.js'
+import { continuityText, transferTimeline } from '../lib/continuity.js'
 
 const empty = () => ({ trees: [], activeTreeId: null, annotations: [], reports: [], error: null })
 const session = { id: 'source', view: empty() }

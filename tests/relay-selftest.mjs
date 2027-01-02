@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { digest, locator } from './checkpoint.js'
-import { relayReport } from './relay.js'
+import { digest, locator } from '../lib/checkpoint.js'
+import { relayReport } from '../lib/relay.js'
 
 function fixture() {
   const agents = new Map()

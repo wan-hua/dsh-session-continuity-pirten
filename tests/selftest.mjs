@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { apply, Config } from './index.js'
-import { changedSource } from './delivery.js'
-import { isNaturalStop } from './session-fill.js'
-import { runHandoffLifecycleSelftest } from './handoff-lifecycle-selftest.mjs'
+import { apply, Config } from '../index.js'
+import { changedSource } from '../lib/delivery.js'
+import { isNaturalStop } from '../lib/session-fill.js'
+import { runHandoffLifecycleSelftest } from './handoff-lifecycle.mjs'
+import { createTestDir } from './temp.mjs'
 
 // The shipped patch has one flat config of simple scalars; no YAML dependency.
-const patch = await readFile(new URL('./cordis.patch.yml', import.meta.url), 'utf8')
+const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
 const defaults = Object.fromEntries(Array.from(patch.matchAll(/^ {8}(\w+): (.+)$/gm), ([, key, raw]) => [
   key, /^(?:true|false|\d+(?:\.\d+)?)$/.test(raw) ? JSON.parse(raw) : raw.replace(/^'(.*)'$/, '$1'),
 ]))
@@ -77,7 +77,7 @@ if (Config === undefined) {
   assert.throws(() => Config({ sessionFillThreshold: '20' }), { name: 'ValidationError' }, 'numeric string threshold')
 }
 
-const temp = await mkdtemp(join(tmpdir(), 'session-handoff-test-'))
+const { cwd: temp, cleanupTemp } = createTestDir('session-handoff-test-')
 const cleanup = []
 
 let projection
@@ -133,7 +133,7 @@ const session = {
       { type: 'turn/start', data: { turn: 1 } },
       { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please ship the handoff plugin.' }] } },
       { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Installing the bundle now.' }] } } },
-      { type: 'tool/call', data: { name: 'bash', arguments: '{"command":"node selftest.mjs"}' } },
+      { type: 'tool/call', data: { name: 'bash', arguments: '{"command":"node tests/selftest.mjs"}' } },
       { type: 'tool/result', data: { message: { content: [{ type: 'text', text: 'selftest: ok' }] } } },
     ]
   },
@@ -609,7 +609,7 @@ const result = await tool.execute(
     decisions: ['Host-only; no Client half in v1.'],
     files: ['index.js` with a backtick inside', 'cordis.patch.yml'],
     verification: ['node --check index.js'],
-    nextPrompt: 'Install the bundle, then start a session and call session_handoff.\n\n```bash\n## 目标\nnode selftest.mjs\n```',
+    nextPrompt: 'Install the bundle, then start a session and call session_handoff.\n\n```bash\n## 目标\nnode tests/selftest.mjs\n```',
   },
   {
     agent: { session },
@@ -1380,6 +1380,6 @@ try {
   await runHandoffLifecycleSelftest({ tool, sessionController: ctx.sessionController, session, temp, eventHandlers, state, updateSettings, defaults })
 } finally {
   for (const dispose of cleanup.reverse()) dispose?.()
-  await rm(temp, { recursive: true, force: true })
+  cleanupTemp()
 }
 console.log('selftest: ok')

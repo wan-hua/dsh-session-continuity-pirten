@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { installSessionFill } from './session-fill.js'
+import { installSessionFill } from '../lib/session-fill.js'
+import { createTestDir } from './temp.mjs'
 
 const user = { id: 'user', source: { kind: 'user' } }
 const runtime = { id: 'context', source: { kind: 'runtime-context' } }
-mkdirSync(join(process.cwd(), '.tmp'), { recursive: true })
-const testRoot = mkdtempSync(join(process.cwd(), '.tmp/session-fill-'))
-process.once('exit', () => rmSync(testRoot, { recursive: true, force: true }))
+const { cwd: testRoot, cleanupTemp } = createTestDir('session-fill-')
 const testDocs = join(testRoot, 'project')
 mkdirSync(join(testDocs, 'docs'), { recursive: true })
 const files = {
@@ -603,4 +602,5 @@ for (const canWake of [true, false]) {
   assert.deepEqual(f.inbox.nextStep, [user])
 }
 
+cleanupTemp()
 console.log('session fill selftest: ok')

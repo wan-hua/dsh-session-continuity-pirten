@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildTranscriptMarkdown } from './transcript.js'
+import { buildTranscriptMarkdown } from '../lib/transcript.js'
 
 const text = text => ({ type: 'text', text })
 const user = (...content) => ({ type: 'user/message', data: { source: { kind: 'user' }, content } })

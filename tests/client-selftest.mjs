@@ -9,11 +9,8 @@
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const source = readFileSync(join(here, 'client.js'), 'utf8')
+const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 let loaded
 const stateQueue = []
@@ -635,7 +632,7 @@ assert.match(findBar(waiting).props.title, /会话交接.*等待会话数据/)
 
 // The bundle form edits only changed fields and keeps the original revision.
 {
-  const patch = readFileSync(join(here, 'cordis.patch.yml'), 'utf8')
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
   const fields = [...patch.matchAll(/^        (\w+):/gm)].map(m => m[1])
   assert.doesNotMatch(patch, /Watch|Soft|Urgent|concludeTurn|turnsWatch|stepsSoft|contextTokensUrgent/i)
   assert.doesNotMatch(patch, /^        (?:(?:turns|steps|context|contextTokens|outputTokens)(?:Enabled|Threshold)|coldCacheBoost):/m)

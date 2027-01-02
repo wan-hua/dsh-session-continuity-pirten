@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { boundedPrompt, checkpoint, sessionLimit } from './checkpoint.js'
-import { observeStart } from './delivery.js'
+import { boundedPrompt, checkpoint, sessionLimit } from '../lib/checkpoint.js'
+import { observeStart } from '../lib/delivery.js'
 
 const message = 'This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected.'
 const body = JSON.stringify({ type: 'invalid_request_error', code: 'invalid_request_error', message })

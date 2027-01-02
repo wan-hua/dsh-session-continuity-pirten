@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { changedSource, recover, reserve } from './delivery.js'
-import { locator } from './checkpoint.js'
-import { backgroundRoster, settleBackground } from './background.js'
+import { changedSource, recover, reserve } from '../lib/delivery.js'
+import { locator } from '../lib/checkpoint.js'
+import { backgroundRoster, settleBackground } from '../lib/background.js'
+import { createTestDir } from './temp.mjs'
 
 const background = { from: 0, cwd: 'project', workers: [{ id: 'child' }], status: 'running' }
 const record = { source: 'root', background }
@@ -76,9 +76,7 @@ for (const tail of [
   await assert.rejects(settle(), /Unverified worker: foreign/)
 }
 
-const tmp = fileURLToPath(new URL('./.tmp/', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'background-delivery-'))
+const { cwd, cleanupTemp } = createTestDir('background-delivery-')
 try {
   const session = { id: record.source, seq: 3 }
   const handoffPath = join(cwd, 'handoff.md')
@@ -99,6 +97,6 @@ try {
   await assert.rejects(reserve({ ...options, session: unstable }), /Source changed during reservation/)
   assert.equal(saved, undefined)
 } finally {
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }
 console.log('background-delivery-selftest: ok')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { aggregateTimings, analyzeHandoff } from './handoff-timing.mjs'
+import { aggregateTimings, analyzeHandoff } from '../scripts/handoff-timing.mjs'
 
 const startedAt = 1_800_000_000_000
 const handoffPath = 'C:\\demo\\a.md'

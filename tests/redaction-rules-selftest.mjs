@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { isSecretKey, redactText } from './redaction-rules.js'
+import { isSecretKey, redactText } from '../lib/redaction-rules.js'
 
 for (const key of ['apiKey', 'OPENAI_API_KEY', 'AUTH_TOKEN', 'refreshToken', 'AWS_SECRET_ACCESS_KEY',
   'password', 'clientSecret', 'private-key', 'Authorization', '密码', '密钥', 'databasePassword', 'smtpPassword']) assert.ok(isSecretKey(key), key)

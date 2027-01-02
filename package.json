@@ -19,19 +19,14 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
+  "scripts": {
+    "check": "node scripts/verify.mjs check",
+    "test": "node scripts/verify.mjs test",
+    "test:host": "node scripts/verify.mjs host"
+  },
   "files": [
     "index.js",
-    "background.js",
-    "relay.js",
-    "checkpoint.js",
-    "delivery.js",
-    "session-fill.js",
-    "content-redaction.js",
-    "redaction-rules.js",
-    "continuity.js",
-    "transcript.js",
-    "workers.js",
-    "subagent-history.js",
+    "lib/*.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

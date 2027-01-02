@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import * as plugin from './index.js'
+import * as plugin from '../../index.js'
+import { createTestDir, tmp } from '../temp.mjs'
 
 const home = process.env.DSH_INSTALL_DIR
 if (!home) {
@@ -22,9 +22,7 @@ if (!process.versions.electron && home.includes('app.asar')) {
   process.exit(run.status ?? 1)
 }
 
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'handoff-gateway-'))
+const { cwd, cleanupTemp } = createTestDir('handoff-gateway-')
 const documentation = 'Gateway fixture documentation: the verified inventory is synthetic.\nRead from the isolated test workspace.'
 await writeFile(join(cwd, 'README.md'), documentation)
 const load = createRequire(join(home, 'package.json'))
@@ -281,5 +279,5 @@ try {
   for (const handle of handles.reverse()) await handle.dispose()
   await ctx.fiber.dispose()
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

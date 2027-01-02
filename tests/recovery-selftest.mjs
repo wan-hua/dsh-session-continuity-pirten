@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { apply } from './index.js'
+import { apply } from '../index.js'
+import { createTestDir, tmp } from './temp.mjs'
 
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'handoff-recovery-'))
+const { cwd, cleanupTemp } = createTestDir('handoff-recovery-')
 const signal = new AbortController().signal
 const text = text => [{ type: 'text', text }]
 const user = (id, value) => ({ id, source: { kind: 'user', rpcId: id }, role: 'user', content: text(value) })
@@ -658,5 +655,5 @@ try {
   console.log('recovery-selftest: ok')
 } finally {
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

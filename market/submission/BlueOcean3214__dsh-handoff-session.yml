@@ -1,9 +1,0 @@
-# 提交到 awesome-dsh-plugin 的 data/plugins/ 目录，文件名必须是 BlueOcean3214__dsh-handoff-session.yml
-# 生成命令：node market/prep-catalog-entry.mjs --owner BlueOcean3214 --repo dsh-handoff-session
-url: https://github.com/BlueOcean3214/dsh-handoff-session
-name: BlueOcean3214/dsh-handoff-session
-category: session
-description:
-  en: DeepSeek Harness automatically hands off unfinished work when the output token limit cuts a reply short or the server requires a new session due to turn or context limits. Pick or inherit the next model and agent preset, use /handoff, view read-only usage diagnostics, and export searchable transcripts.
-  zh: 单次回复因输出上限被截断，或服务端因轮次或上下文限制要求新开会话时，自动交接未完成的任务。也可手动执行 /handoff，选择或继承模型与模式，查看只读用量统计并导出可检索的会话转录。
-icon: https://raw.githubusercontent.com/BlueOcean3214/dsh-handoff-session/main/assets/icon-180.png

@@ -1,11 +1,11 @@
 // Isolated DSH 0.4 integration: real agent drivers, subagents, Timeline and archive.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import * as plugin from './index.js'
+import * as plugin from '../../index.js'
+import { createTestDir, tmp } from '../temp.mjs'
 
 // Desktop packages live inside app.asar. Plain Node cannot load them directly.
 if (!process.env.DSH_INSTALL_DIR) {
@@ -20,9 +20,7 @@ if (!process.versions.electron && process.env.DSH_INSTALL_DIR.includes('app.asar
   process.exit(run.status ?? 1)
 }
 
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'handoff-tree-'))
+const { cwd, cleanupTemp } = createTestDir('handoff-tree-')
 const handoffDir = join(cwd, 'handoffs')
 const load = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const { Context } = load('@deepseek-ai/cordis')
@@ -203,5 +201,5 @@ try {
   await ctx.fiber.dispose()
   clearTimeout(timeout)
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

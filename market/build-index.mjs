@@ -1,37 +1,12 @@
 #!/usr/bin/env node
 /**
- * 生成自托管插件市场索引（format 1），产物默认写到 market/index.json。
- *
- * format 1 只认两种来源，没有第三种：
- *   - npm：{ type: 'npm' }，安装参数 `<name>@<version>`，要求该包已发布到 npm；
- *   - git：{ type: 'git', url, commit }，安装参数 `git+<url>.git#<commit>`，要求是公开可访问的 https 仓库。
- * 所以本插件必须先「发 npm」或「推到公开仓库」之一，索引才真的能装。生成脚本不改变这一点。
- *
- * 用法：
- *   node market/build-index.mjs
- *   node market/build-index.mjs --name dsh-session-continuity-pirten --url https://github.com/wan-hua/dsh-session-continuity-pirten
- *   node market/build-index.mjs --name dsh-session-continuity-pirten --source git --url https://github.com/wan-hua/dsh-session-continuity-pirten
- *   node market/build-index.mjs --check --validator <path-to-@deepseek-ai/dsh-plugin-market-index/lib/index.js>
- *
- * 常用参数：
- *   --source npm|git        来源类型，默认 npm
- *   --name <包名>            默认读 package.json
- *   --version <版本>         默认读 package.json
- *   --url <https url>        git 模式必填；npm 模式会写进 homepage/repository（可选）
- *   --commit <40 位 sha>     git 模式，默认取 `git rev-parse HEAD`
- *   --timestamp <unix 秒>    覆盖 publishTimestamp；npm 模式会先查 registry
- *   --title-en/--title-zh    条目标题，默认 Session Continuity / 会话连续性
- *   --description-en/--description-zh
- *   --category <id>          默认 session
- *   --registry <url>         npm 模式的私有 registry，写进 source.registry
- *   --index-title <文本>     索引标题（en），默认 Santuo plugins
- *   --index-title-zh <文本>  索引标题（zh），默认 Santuo 插件
- *   --out <file>             默认 market/index.json
- *   --dsh-range <range>      engines.dsh；不知道就留空（本机运行时是预发布版，任何 range 都难写对）
- *   --check                  生成后调用官方校验器自查
- *   --validator <spec>       校验器模块路径或包名，默认 @deepseek-ai/dsh-plugin-market-index
+ * 生成自托管市场索引。默认使用 package.json 的包名、版本、仓库与兼容范围。
+ *   node market/build-index.mjs                         # npm 实际发布时间
+ *   node market/build-index.mjs --timestamp <unix 秒> --out <file>  # 离线生成
+ *   node market/build-index.mjs --source git [--url <https url>] [--commit <sha>]
+ *   node market/build-index.mjs --check [--validator <模块名或路径>]
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -54,8 +29,6 @@ function parseArgs(argv) {
   }
   return out
 }
-
-const pad = (n) => String(n).padStart(2, '0')
 
 /** 本地时间戳（秒），给没有 registry 可查的 git 来源兜底。 */
 function nowSeconds() {
@@ -98,11 +71,9 @@ function localizedText(en, zh) {
 
 const opts = parseArgs(process.argv.slice(2))
 
-// 参数最终都会变成字符串；JSON 对象被当参数传进来时会静默变成 "[object Object]"
-// 并写进索引标题（0.6.1 的 market/index.json 就是这样坏掉的），所以在这里拦一道。
 for (const [key, value] of Object.entries(opts)) {
   if (typeof value === 'string' && value.includes('[object ')) {
-    throw new Error(`--${key} 收到的是 "[object Object]"：调用方传了对象而不是字符串（检查 regen-index.mjs 这类包装脚本）。`)
+    throw new Error(`--${key} 必须是文本，不能传入对象。`)
   }
 }
 
@@ -112,6 +83,7 @@ if (sourceType !== 'npm' && sourceType !== 'git') throw new Error(`--source 只�
 const name = opts.name ?? pkg.name
 const version = opts.version ?? pkg.version
 const category = opts.category ?? 'session'
+const repositoryUrl = normalizeGitUrl(opts.url ?? pkg.repository.url.replace(/^git\+/, ''))
 const outFile = resolve(root, opts.out ?? 'market/index.json')
 const warnings = []
 
@@ -137,16 +109,13 @@ if (sourceType === 'npm') {
     }
   }
 } else {
-  const url = normalizeGitUrl(opts.url ?? '')
+  const url = repositoryUrl
   if (!/^https:\/\/[^/]+\/[^/]+/.test(url)) throw new Error('git 模式必须给 --url https://github.com/<owner>/<repo>')
   const commit = opts.commit ?? gitHeadCommit()
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`--commit 必须是 40 位小写 hex：${commit}`)
   source = { type: 'git', url, commit }
   if (publishTimestamp === undefined) publishTimestamp = nowSeconds()
 }
-
-const repositoryUrl = opts.url ? normalizeGitUrl(opts.url) : undefined
-const homepage = opts.homepage ?? repositoryUrl
 
 /**
  * 图标默认内联成 data URL：format 1 里相对路径按「索引 URL 的 origin」解析，
@@ -171,8 +140,8 @@ const plugin = {
     opts['description-zh'] ?? '通过可恢复的会话交接、经核验的后台子代理回传、可检索转录、可选文档填充与内容脱敏，在 DeepSeek Harness 会话间延续工作。',
   ),
   ...(icon ? { icon } : {}),
-  ...(homepage ? { homepage } : {}),
-  ...(repositoryUrl ? { repository: { url: repositoryUrl } } : {}),
+  homepage: opts.homepage ?? repositoryUrl,
+  repository: { url: repositoryUrl },
   metadata: {
     category,
     keywords: ['dsh-plugin', 'handoff', 'session', 'context-pressure', 'continuity'],
@@ -184,7 +153,7 @@ const plugin = {
       version,
       publishTimestamp,
       source,
-      engines: opts['dsh-range'] ? { dsh: opts['dsh-range'] } : {},
+      engines: { dsh: opts['dsh-range'] ?? pkg.engines.dsh },
     },
   ],
 }
@@ -206,7 +175,6 @@ const index = {
 
 mkdirSync(dirname(outFile), { recursive: true })
 writeFileSync(outFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
-if (existsSync(join(root, 'icon.svg'))) copyFileSync(join(root, 'icon.svg'), join(dirname(outFile), 'icon.svg'))
 
 const installed = sourceType === 'npm'
   ? `${name}@${version}`
@@ -216,7 +184,7 @@ console.log(`entry: ${name} ${version} (${sourceType}) → marketInstallTarget: 
 console.log(`publishTimestamp: ${publishTimestamp} (${new Date(publishTimestamp * 1000).toISOString()})`)
 
 if (opts.check) {
-  const spec = opts.validator ?? '@deepseek-ai/dsh-plugin-market-index'
+  const spec = opts.validator ?? process.env.DSH_MARKET_VALIDATOR ?? '@deepseek-ai/dsh-plugin-market-index'
   const looksLikePath = isAbsolute(spec) || spec.startsWith('.') || /^[A-Za-z]:[\\/]/.test(spec)
   const target = looksLikePath ? pathToFileURL(resolve(spec)).href : spec
   const module = await import(target).catch((error) => {

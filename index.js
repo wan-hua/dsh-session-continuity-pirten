@@ -16,17 +16,20 @@
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
-import { buildTranscriptMarkdown } from './transcript.js'
-import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, verifyWorkers, workerResults, workerResultText } from './workers.js'
-import { isContinuation, buildContinuity, continuityText, handoffRequestId, transferTimeline } from './continuity.js'
-import { installSessionFill, fillScope, isNaturalStop, replyFinish, MAX_FILL_STEPS } from './session-fill.js'
-import { installContentRedaction } from './content-redaction.js'
-import { boundedPrompt, checkpoint, digest, evidenceTool, sessionLimit } from './checkpoint.js'
-import { changedSource, deliver, flush, observeStart, recover, reserve, sourceRecord } from './delivery.js'
-import { backgroundRoster, settleBackground } from './background.js'
-import { installFreshSubagentPolicy } from './subagent-history.js'
+import { buildTranscriptMarkdown } from './lib/transcript.js'
+import { captureWorkerMessages, collectSubagents, joinTree, subagentIndexText, verifyWorkers, workerResults, workerResultText } from './lib/workers.js'
+import { isContinuation, buildContinuity, continuityText, handoffRequestId, transferTimeline } from './lib/continuity.js'
+import { installSessionFill } from './lib/session-fill.js'
+import { installContentRedaction } from './lib/content-redaction.js'
+import { boundedPrompt, checkpoint, digest, evidenceTool, sessionLimit } from './lib/checkpoint.js'
+import { changedSource, deliver, flush, observeStart, recover, reserve, sourceRecord } from './lib/delivery.js'
+import { backgroundRoster, settleBackground } from './lib/background.js'
+import { installFreshSubagentPolicy } from './lib/subagent-history.js'
+import { normalizeConfig, sessionEnabled } from './lib/config.js'
+import { hasPendingHandoff, readPressureState, registerProjection } from './lib/projection.js'
 
-const PROJECTION_KEY = 'sessionHandoffPressure'
+export { Config } from './lib/config.js'
+
 const TOOL_NAME = 'session_handoff'
 const isReport = message => message.source?.kind === 'session-handoff-result'
 
@@ -35,70 +38,6 @@ const GENERIC_HANDOFF_TITLE_RE = /^(?:你正在接手一个已经交接的会|Yo
 
 /** A previous continuation marker is stripped before assigning a fresh number. */
 const CONTINUATION_SUFFIX_RE = /(?:\s*[（(](?:续|continued)(?:\s*\d+)?[）)])\s*$/i
-
-const DEFAULTS = Object.freeze({
-  sessionFillEnabled: false,
-  sessionFillThreshold: 20,
-  // Client-owned per-session opt-out. An empty list keeps the plugin enabled.
-  disabledSessionIds: [],
-  contentRedactionEnabled: false,
-  handoffDir: '.dsh/handoffs',
-  language: 'zh',
-  // Manual requests remain available when automatic server-limit handoff is off.
-  autoHandoff: true,
-  autoOpenNewSession: true,
-  autoArchiveOldSession: true,
-  limitWorkerMode: 'wait',
-  transcript: true,
-  transcriptMaxChars: 120000,
-  transcriptReasoning: false,
-  transcriptToolOutput: true,
-  subagents: 'interrupt',
-  subagentTakeover: true,
-  disableSubagentHistoryInheritance: false,
-  subagentMaxItems: 8,
-  subagentChars: 900,
-})
-
-const SUBAGENT_MODES = new Set(['off', 'keep', 'interrupt'])
-
-/** Older Hosts without the optional schema peer or volatile fields still pass plain patch values. */
-async function loadConfigSchema() {
-  let Schema
-  try {
-    Schema = (await import('@deepseek-ai/schemastery')).default
-  } catch (error) {
-    if (error.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes("Cannot find package '@deepseek-ai/schemastery'")) return undefined
-    throw error
-  }
-  if (typeof Schema.prototype.volatile !== 'function') return undefined
-
-  const fields = {
-    sessionFillEnabled: Schema.boolean(),
-    sessionFillThreshold: Schema.natural().min(1).max(MAX_FILL_STEPS),
-    disabledSessionIds: Schema.array(Schema.string()).hidden(),
-    contentRedactionEnabled: Schema.boolean(),
-    handoffDir: Schema.string().pattern(/^(?=.*\S)[^\0\r\n]+$/),
-    language: Schema.union(['zh', 'en']),
-    autoHandoff: Schema.boolean(),
-    autoOpenNewSession: Schema.boolean(),
-    autoArchiveOldSession: Schema.boolean(),
-    limitWorkerMode: Schema.union(['wait', 'background']),
-    transcript: Schema.boolean(),
-    transcriptMaxChars: Schema.natural().min(10000).max(2000000),
-    transcriptReasoning: Schema.boolean(),
-    transcriptToolOutput: Schema.boolean(),
-    subagents: Schema.union([...SUBAGENT_MODES]),
-    subagentTakeover: Schema.boolean(),
-    disableSubagentHistoryInheritance: Schema.boolean(),
-    subagentMaxItems: Schema.natural().max(50),
-    subagentChars: Schema.natural().min(200).max(8000),
-  }
-  for (const [key, field] of Object.entries(fields)) fields[key] = field.default(DEFAULTS[key]).volatile()
-  return Schema.object(fields)
-}
-
-export const Config = await loadConfigSchema()
 
 const LABELS = {
   zh: {
@@ -183,55 +122,6 @@ const LABELS = {
     subagentTakeoverTitle: 'Subagent takeover',
     subagentTakeoverIntro: 'Completion unconfirmed. Check progress and activity first; interrupt requests do not prove a stop. Please do not duplicate work. Use `subagent` only for necessary, sufficiently specified work confirmed stopped.',
   },
-}
-
-/** Coerce a config value to a finite number, falling back when unusable. */
-function finite(value, fallback) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number : fallback
-}
-
-/** Clamp a value into an inclusive range. */
-function clamp(value, minimum, maximum) {
-  return Math.min(maximum, Math.max(minimum, value))
-}
-
-/** Snapshot each live field once per operation; plain, partial patch rows also work. */
-function normalizeConfig(raw) {
-  const input = {}
-  for (const key of Object.keys(DEFAULTS)) {
-    const value = raw?.[key]
-    input[key] = typeof value?.get === 'function' ? value.get() : value
-  }
-  const target = input.sessionFillThreshold ?? DEFAULTS.sessionFillThreshold
-  const validTarget = Number.isSafeInteger(target) && target >= 1 && target <= MAX_FILL_STEPS
-  const disabledSessionIds = Array.isArray(input.disabledSessionIds)
-    ? [...new Set(input.disabledSessionIds.filter(id => typeof id === 'string' && id !== ''))]
-    : []
-  const subagentMode = SUBAGENT_MODES.has(String(input.subagents ?? '').toLowerCase())
-    ? String(input.subagents).toLowerCase()
-    : DEFAULTS.subagents
-  return {
-    sessionFillEnabled: input.sessionFillEnabled === true && validTarget,
-    sessionFillThreshold: validTarget ? target : DEFAULTS.sessionFillThreshold,
-    disabledSessionIds,
-    contentRedactionEnabled: input.contentRedactionEnabled === true,
-    handoffDir: typeof input.handoffDir === 'string' && input.handoffDir.trim() !== '' ? input.handoffDir.trim() : DEFAULTS.handoffDir,
-    language: String(input.language ?? DEFAULTS.language).toLowerCase().startsWith('en') ? 'en' : 'zh',
-    autoHandoff: input.autoHandoff !== false,
-    autoOpenNewSession: input.autoOpenNewSession !== false,
-    autoArchiveOldSession: input.autoArchiveOldSession !== false,
-    limitWorkerMode: input.limitWorkerMode === 'background' ? 'background' : 'wait',
-    transcript: input.transcript !== false,
-    transcriptMaxChars: clamp(finite(input.transcriptMaxChars, DEFAULTS.transcriptMaxChars), 10000, 2000000),
-    transcriptReasoning: input.transcriptReasoning === true,
-    transcriptToolOutput: input.transcriptToolOutput !== false,
-    subagents: subagentMode,
-    subagentTakeover: input.subagentTakeover !== false,
-    disableSubagentHistoryInheritance: input.disableSubagentHistoryInheritance === true,
-    subagentMaxItems: Math.round(clamp(finite(input.subagentMaxItems, DEFAULTS.subagentMaxItems), 0, 50)),
-    subagentChars: Math.round(clamp(finite(input.subagentChars, DEFAULTS.subagentChars), 200, 8000)),
-  }
 }
 
 function isChildSession({ header }) {
@@ -416,15 +306,6 @@ function pendingChildMessages(events, inheritedEventCount = 0) {
     queue.splice(start, removedCount, ...inserted)
   }
   return [...queues['next-step'], ...queues['next-turn']]
-}
-
-function hasPendingHandoff(state) {
-  return Array.isArray(state.handoffPending) ? state.handoffPending.length > 0 : Boolean(state.handoffPending)
-}
-
-function sessionEnabled(config, session) {
-  const id = typeof session?.id === 'string' ? session.id : ''
-  return id === '' || !config.disabledSessionIds.includes(id)
 }
 
 /** Render a bullet list, preserving multi-line items with indentation. */
@@ -1747,226 +1628,11 @@ async function listAgentPresets(ctx) {
   }
 }
 
-/** Read the pressure projection on either side of the 0.2 -> 0.3 registration change. */
-function readPressureState(handle, projections, session) {
-  if (handle !== undefined && typeof handle.stateOf === 'function') {
-    try {
-      return handle.stateOf(session)
-    } catch {
-      // Fall through to the legacy registry read below.
-    }
-  }
-  // DSH 0.2.0-0.2.1 returns a disposer from register() and exposes the state
-  // only through the registry-level stateOf(session, key) call.
-  if (projections !== undefined && typeof projections.stateOf === 'function') {
-    try {
-      return projections.stateOf(session, PROJECTION_KEY)
-    } catch {
-      // Both the handle and the legacy registry read failed; continue without metrics.
-    }
-  }
-  return undefined
-}
-
-function blockFill(state) {
-  return state.fillBlocked ? state : { ...state, fillBlocked: true, fillReady: false }
-}
-
-/** Register the pressure projection. */
-function registerProjection(ctx, getConfig, getPresets, getModels) {
-  const projections = serviceOf(ctx, 'sessionProjections')
-  if (projections === undefined || typeof projections.register !== 'function') {
-    ctx.logger?.warn?.('session-handoff: this DSH build exposes no sessionProjections service; pressure metrics and the panel status stay empty until it returns')
-    return undefined
-  }
-  return projections.register({
-    key: PROJECTION_KEY,
-    stateVersion: 19,
-    stateSchema: { parse: (value) => value },
-    wire: {
-      viewSchema: { parse: (value) => value },
-      view: (state) => {
-        const config = getConfig()
-        const tokenCount = state.lastInputTokens > 0 ? state.lastInputTokens : 0
-        const ratio = state.contextWindow > 0 && tokenCount > 0 ? tokenCount / state.contextWindow : 0
-        return {
-          turn: state.turn,
-          step: state.step,
-          contextWindow: state.contextWindow,
-          lastInputTokens: state.lastInputTokens,
-          totalTokens: state.totalTokens,
-          outputTokens: state.outputTokens,
-          ratio,
-          cacheHit: tokenCount > 0 ? clamp(Number(state.lastCacheHit ?? 1), 0, 1) : 1,
-          fillEnabled: config.sessionFillEnabled,
-          fillThreshold: config.sessionFillThreshold,
-          fillStep: state.fillStep,
-          fillScope: state.fillScope,
-          tokenCount,
-          autoHandoff: config.autoHandoff,
-          handoffPending: hasPendingHandoff(state),
-          handoffFailed: !!state.handoffFailed || !!state.startup?.failure,
-          startupFailed: !!state.startup?.failure,
-          previousSessionId: state.startup?.source ?? null,
-          backgroundSources: state.backgroundSources ?? [],
-          background: state.handoffRecord?.background ? {
-            status: state.handoffRecord.background.status,
-            workers: state.handoffRecord.background.workers.map(({ id, label, status }) => ({ id, label: label || id, status })),
-          } : null,
-          handoffStage: state.handoffRecord?.stage ?? null,
-          workerWait: state.handoffRecord?.stage === 'waiting-workers' ? {
-            since: state.handoffRecord.triggeredAt, updatedAt: state.handoffRecord.updatedAt,
-            limit: state.handoffRecord.limit.turns ?? null,
-            contextLimit: state.handoffRecord.limit.contextLimit ?? null,
-            outputLimit: state.handoffRecord.limit.outputLimit === true,
-            workers: state.handoffRecord.workers.map(({ id, label, status }) => ({ label: label || id, status })),
-          } : null,
-          handoffConfirmation: state.handoffRecord?.confirmation ?? null,
-          handoffParked: state.handoffSucceeded,
-          handoffSucceeded: state.handoffSucceeded,
-          newSessionId: state.newSessionId ?? null,
-          autoOpenNewSession: config.autoOpenNewSession,
-          presets: typeof getPresets === 'function' ? getPresets() : [],
-          models: typeof getModels === 'function' ? getModels() : [],
-        }
-      },
-    },
-    init: (header, inheritedEventCount = 0) => ({
-      turn: 0,
-      step: 0,
-      contextWindow: 0,
-      lastInputTokens: 0,
-      lastCacheHit: 1,
-      totalTokens: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      // Forks inherit step pressure, but not the parent's output or fill progress.
-      fillScope: fillScope(header),
-      fillStep: 0,
-      fillReady: false,
-      fillBlocked: false,
-      inFillStep: false,
-      inheritedEventCount: Number.isSafeInteger(inheritedEventCount) ? inheritedEventCount : 0,
-      handoffPending: [],
-      handoffFailed: false,
-      handoffSucceeded: false,
-      handoffRecord: null,
-      startup: null,
-      newSessionId: null,
-    }),
-    apply: (state, event) => {
-      if (event.seq >= state.inheritedEventCount && (state.startup || event.type === 'agent/inbox/spliced')) {
-        const startup = observeStart(state.startup, event) ?? null
-        if (startup !== state.startup) state = { ...state, startup }
-      }
-      switch (event.type) {
-        case 'session/end-seed':
-          return event.data?.inherited === true
-            ? { ...state, handoffPending: [], handoffSucceeded: false, handoffFailed: false, handoffRecord: null, startup: null, newSessionId: null, backgroundSources: [] }
-            : state
-        case 'turn/start':
-          return { ...state, turn: Number(event.data?.turn) || state.turn, fillReady: false, fillBlocked: false, inFillStep: false }
-        case 'step/start':
-          // event.data.step is the step index within one turn; the policy needs
-          // the cumulative session step count, so count step/start events.
-          return {
-            ...state,
-            step: state.step + 1,
-            fillReady: false,
-            inFillStep: false,
-            fillStep: state.fillStep + (state.inheritedEventCount === 0 || event.seq >= state.inheritedEventCount ? 1 : 0),
-          }
-        case 'request/context':
-          return {
-            ...state,
-            contextWindow: Number(event.data?.contextWindow) || state.contextWindow,
-          }
-        case 'assistant/message': {
-          // AgentLoop keeps max-tokens as the turn outcome even after later steering.
-          const finish = replyFinish(event.data)
-          if (finish === 'max-tokens' || finish === 'aborted' || finish === 'error') state = blockFill(state)
-          const fillReady = !state.fillBlocked && isNaturalStop(event.data, finish)
-          const usage = event.data?.usage
-          if (usage === undefined || usage === null) return { ...state, fillReady }
-          const uncached = Number(usage.inputTokens) || 0
-          const cacheRead = Number(usage.cacheReadTokens) || 0
-          const cacheWrite = Number(usage.cacheWriteTokens) || 0
-          const prompt = uncached + cacheRead + cacheWrite
-          const output = Math.max(0, finite(usage.outputTokens, 0))
-          const total = Number(usage.totalTokens) || prompt + output
-          return {
-            ...state,
-            fillReady,
-            lastInputTokens: prompt,
-            lastCacheHit: prompt > 0 ? cacheRead / prompt : 1,
-            totalTokens: state.totalTokens + total,
-            inputTokens: state.inputTokens + prompt,
-            outputTokens: state.outputTokens + (event.seq < state.inheritedEventCount ? 0 : output),
-          }
-        }
-        case 'user/message': {
-          const source = event.data?.source
-          if (source?.kind === 'session-handoff-sources' && event.seq >= state.inheritedEventCount &&
-              state.startup?.started && state.startup.requestId === source.requestId) {
-            return { ...state, backgroundSources: source.ids }
-          }
-          if (source?.kind === 'session-fill') return { ...state, inFillStep: true }
-          if (source?.kind !== 'session-handoff') return state
-          if (source.status === 'failed') state = blockFill(state)
-          return {
-            ...state,
-            handoffPending: source.status === 'pending' ? [event.data.id] : [],
-            handoffFailed: source.status === 'failed',
-            handoffSucceeded: source.status === 'succeeded',
-            handoffRecord: source.record ?? state.handoffRecord,
-            newSessionId: source.newSessionId ?? null,
-          }
-        }
-        case 'tool/call': {
-          if (event.data?.name !== TOOL_NAME) return state
-          const callId = String(event.data.callId)
-          const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
-          return {
-            ...state,
-            handoffPending: [...pending.filter((id) => id !== callId), callId].slice(-8),
-          }
-        }
-        case 'tool/ptc-dispatch':
-          return event.data?.name === TOOL_NAME && event.data.isError ? blockFill(state) : state
-        case 'tool/result': {
-          const { error, message } = event.data ?? {}
-          const failed = error != null || message?.isError === true
-          const callId = String(message?.toolCallId ?? event.data?.callId ?? '')
-          const pending = Array.isArray(state.handoffPending) ? state.handoffPending : []
-          const handoff = pending.includes(callId)
-          // An ordinary tool error is input to the next step, not a terminal turn outcome.
-          if (failed && (handoff || state.inFillStep || error?.name === 'AbortError')) state = blockFill(state)
-          if (!handoff) return state
-          const handoffPending = pending.filter((id) => id !== callId)
-          if (failed) return { ...state, handoffPending, handoffFailed: !state.handoffSucceeded }
-          if (event.data?.meta?.status === 'pending') return state
-          const newSessionId = event.data?.meta?.newSessionId
-          if (!newSessionId) return { ...state, handoffPending }
-          return {
-            ...state,
-            handoffPending,
-            handoffSucceeded: true,
-            handoffFailed: false,
-            newSessionId,
-          }
-        }
-        default:
-          return state
-      }
-    },
-  })
-}
-
 // Only core services are hard requirements. Subagents, sessionController,
 // sessionQuery, sessionPersistence, workspaceRegistry and agentPresets are
 // resolved through serviceOf(), so a DSH build that renames, moves, or drops
 // one of them degrades to a warning instead of blocking activation.
- export const inject = ['tools', 'sessionProjections']
+export const inject = ['tools', 'sessionProjections']
 
 /** Activate the bundle. */
 export async function apply(ctx, rawConfig) {
@@ -1979,7 +1645,10 @@ export async function apply(ctx, rawConfig) {
   try {
     // 0.2.2+/0.3 return an awaitable handle; 0.2.0/0.2.1 return a synchronous
     // disposer and must be read through the registry-level stateOf fallback.
-    pressureHandle = await registerProjection(ctx, getConfig, () => presets, () => models)
+    pressureHandle = await registerProjection({
+      projections, logger: ctx.logger, toolName: TOOL_NAME, getConfig,
+      getPresets: () => presets, getModels: () => models,
+    })
   } catch (error) {
     ctx.logger?.warn?.(`session-handoff: the pressure projection could not be registered on this DSH build (${String(error)}); continuing without pressure metrics`)
   }

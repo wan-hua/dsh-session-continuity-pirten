@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { apply } from './index.js'
-import { buildContinuity, handoffRequestId } from './continuity.js'
+import { apply } from '../index.js'
+import { buildContinuity, handoffRequestId } from '../lib/continuity.js'
+import { createTestDir } from './temp.mjs'
 
 const root = '为仓库生成离线库存报表。'
 const stable = 'Do not modify the input.'
@@ -37,9 +37,7 @@ function getProjections(session, keys) {
   return { values: Object.fromEntries(keys.map(key => [key, values[key]])) }
 }
 
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'ten-hop-'))
+const { cwd, cleanupTemp } = createTestDir('ten-hop-')
 let dispose, tool
 try {
   const requests = []
@@ -202,5 +200,5 @@ try {
   console.log(`ten-hop-selftest: ok (offline first-message UTF-16 lengths, not latency: ${lengths.join(', ')})`)
 } finally {
   dispose?.()
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }

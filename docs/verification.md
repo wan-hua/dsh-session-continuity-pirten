@@ -1,48 +1,72 @@
-# 验证记录
+# 验证指南
 
-> 从 README 拆出的历史验证记录。
+所有命令都从仓库根目录运行。先按 [README](../README.md#开发与自测) 安装开发依赖，否则自测可能跳过原生配置校验。
 
-## 当前源码 · 上游 DSH 0.4.1-alpha.2
+## 离线自测
 
-- 从上游 `dsh-v0.4.1-alpha.2`（`361c7c02f1`）隔离 worktree 构建，`pnpm run build:artifacts` 为 10/10、`pnpm run build:check` 为 2/2 门禁通过。插件 Host 集成测试在隔离 JSONL 工作区和离线模型中运行，未使用用户会话或外部模型。
-- 顶层普通交接、spawn/fork 与插件重载、迟到用户输入、跨跳、输出截断、失败恢复、Timeline/子代理树、会话填充以及 PTC 网关测试均通过。已按最新 Cordis 的 `ctx.plugin()` Fiber 语义调整自测。
-- `async-host-selftest.mjs --worker-handoff` 确认最新上游没有 `snapshotDelegationPolicy` / `snapshotDelegationPolicyFor` 时，替换操作会被拒绝且不会启动第二个子代理。带委派策略 API 的 Host 专用成功路径没有在这份上游源码上执行。
-- 最新 DSH 的 `evaluatePluginCompatibility` 接受 `0.4.1-alpha.2` 清单，并拒绝 `0.5.0-alpha.1`。
-- 未用真实 DSH Desktop `0.4.1-alpha.2` 验证 GUI 面板注入或会话跳转。
+`npm run check` 检查语法，`npm test` 运行无需安装 DSH 的离线测试。单项可直接运行，例如：
 
-## 0.13.0 · 子代理历史策略
+```sh
+node tests/selftest.mjs                # 基础行为与交接生命周期
+node tests/checkpoint-selftest.mjs     # 达限识别、负例和未知工具结果
+node tests/recovery-selftest.mjs       # 回执丢失、重载、跨跳证据回查
+node tests/ten-hop-selftest.mjs        # 十跳约束替换、撤销与纠正
+node tests/timeline-selftest.mjs       # 离线 Timeline
+node tests/timing-selftest.mjs         # 首轮事件与耗时统计
+node tests/subagent-history-selftest.mjs  # 历史隔离与卸载恢复
+```
 
-- `node subagent-history-selftest.mjs` 通过，覆盖 fork 请求重定向到 spawn、设置动态切换、外部历史 provider 拒绝、spawn 缺失时拒绝，以及插件卸载恢复原方法。
-- 对 `index.js`、`subagent-history.js`、`async-host-selftest.mjs`、`client.js` 分别运行 `node --check`，并运行插件基础/客户端自测，均通过。
-- 使用本机安装版 DSH Desktop 的隔离 Host 和离线模型运行 `async-host-selftest.mjs --fork` 与 `--fresh-subagents`，两项均通过。关闭设置时保留 `fork` 的继承边界；开启设置后 fork 请求改走 spawn，子 Session 的 `inheritedEventCount` 为 0，且父历史哨兵不在子 Session 事件中。
-- 未在真实 DSH Desktop GUI 中验证设置面板的实际显示或通过面板保存配置。
+## 宿主测试
 
-## 0.10.2 · DSH 0.4.0-rc.1
+`DSH_INSTALL_DIR` 指向能解析 DSH 模块的安装目录。使用 Desktop 的 `app.asar` 时还需设置 `DSH_NODE_EXECUTABLE`，指向同一安装的桌面程序。以下是 Windows PowerShell 示例，请按实际路径替换：
 
-- 桌面版 `evaluatePluginCompatibility` 对旧清单报版本不兼容，对本地 0.10.2 清单通过，无需豁免。市场索引仍描述已发布的 npm 版本。
-- Host 与客户端语法检查、自测通过。覆盖同目录多工作区、目录变更后挂接、未分组会话复用、预设继承和 fork 子代理任务提取。
-- 在独立 Cordis 进程中加载安装版 DSH 的会话存储、命令、原生工具和投影服务，验证 `/handoff`、`session_handoff`、文档与转录写入、工具结果投影和卸载。工作区及会话控制器使用测试替身，未在桌面配置中创建会话或验证界面跳转。
+```powershell
+$desktop = 'D:\Programs\DeepSeek Harness'
+$env:DSH_INSTALL_DIR = Join-Path $desktop 'resources\app.asar\dsh'
+$env:DSH_NODE_EXECUTABLE = Join-Path $desktop 'DeepSeek Harness.exe'
+npm run test:host
+```
 
-## 历史验证
-- `node --check index.js` 通过，`node selftest.mjs` 输出 `selftest: ok`。
-- `node --check client.js` 通过，`node client-selftest.mjs` 输出 `client selftest: ok`（用假 React/模块加载器渲染折叠态、展开态、已交接态和无投影态）。
-- 0.9.5（2026-12-15）在 DSH 0.3.0-rc.2 上重跑：`node --check index.js`、`node selftest.mjs`、`node --check client.js`、`node client-selftest.mjs` 全部通过；投影通过 `await register()` 返回的 handle 读取，测试里已把旧的 registry 级 `stateOf` 改为抛错以防回归。
-- 0.9.6（2026-12-15）在 DSH 0.3.0-rc.2 上重跑：`node --check index.js`、`node selftest.mjs`、`node --check client.js`、`node client-selftest.mjs` 全部通过；`selftest.mjs` 新增 0.2.x 旧投影 API 分支（`register()` 返回同步 disposer，状态走 registry 级 `stateOf(session, key)`），兼容窗口为 `>=0.2.0-rc.2 <0.4.0-0`。
-- 0.9.7（2026-12-21）在 DSH 0.3.0-rc.2 上重跑：四个测试全部通过；`selftest.mjs` 断言交接时以 `sessionController.rename({ sessionId, title })` 把旧标题写成 `培训、干部模块开发（续）`，旧标题为通用接手提示时回退到交接摘要生成 `forced（续）`，续接提示首行带 `接手任务：<标题>`。
-- 0.9.8（2026-12-21）在 DSH 0.3.0-rc.2 上重跑：四个测试全部通过；`selftest.mjs` 断言标题为 `培训、干部模块开发（续 1）`、通用标题回退为 `forced（续 1）`，并模拟已有 `（续 1）` 时下一次交接生成 `培训、干部模块开发（续 2）`。
-- 0.9.7 已安装到 DSH 0.3.0-rc.2 的 `desktop` profile：`plugin_manager list_bundles` 显示版本 0.9.7、enabled/installed、source 为 `dsh-handoff-session@0.9.7`、无 `incompatible-version`；`include:session-handoff` 的 `fiberPhase` 为 `active`。
-- 0.9.8 已发布到 npm 并安装到同一 `desktop` profile：`plugin_manager list_bundles` 显示版本 0.9.8、enabled/installed、source 为 `dsh-handoff-session@0.9.8`、无 `incompatible-version`；`list_plugins` 中 `include:session-handoff` 为 `enabled: true`、`fiberPhase: active`。
-- 0.9.6 已安装到 DSH 0.3.0-rc.2 的 `desktop` profile：`plugin_manager list_bundles` 显示版本 0.9.6、无 `incompatible-version`，`include:session-handoff` 的 `fiberPhase` 为 `active`；当前会话的运行时上下文中出现 `<session-pressure>` 与 `session_handoff` 工具，说明投影 handle 读取、system prompt context 与工具注册均在真实运行时生效。
-- 0.9.5 已安装到 DSH 0.3.0-rc.2 的 `desktop` profile：`plugin_manager list_bundles` 显示版本 0.9.5、无 `incompatible-version`，`include:session-handoff` 的 `fiberPhase` 为 `active`；当前会话的运行时上下文中出现 `<session-pressure>` 与 `session_handoff` 工具，说明投影 handle 读取、system prompt context 与工具注册均在真实运行时生效。
-- bundle 已用 `plugin_manager install_bundle` 安装到 `desktop` profile，Host 激活成功；实时运行时上下文里能看到 `<session-pressure ...>`，`context_tokens` 为完整 prompt（含缓存命中），`cache_read` 为合理百分比。
-- 在 Host 内做过一次 smoke test：`sessionController.create()` 成功创建新会话，`sessionController.prompt()` 被接受，新会话第一轮回复了 `HANDOFF-OK`，会话日志里能看到 `user/message` → `assistant/message` → `turn/end: completed`。
-- 转录旁路用真实会话日志（3445 个事件）验证过：生成文件被正确截断到上限，开头保留首轮用户目标，结尾保留最近工具输出；`selftest.mjs` 也断言了用户消息、助手正文和工具结果都进入转录。
-- 工具栏目的注册已用 `cordis_inspect_query` 的 `Tool.listTools` 确认存在。
-- `Slots.listSubTree` 已确认：刷新后 `conversation.composer.dock` 出现 `session-handoff`（order 2，active），与内置 `activity`/`usage` 并列。
-- 真实 GUI（desktop profile，0.5.1 时代验证；当前已升到 0.6.0 并改名为 `dsh-handoff-session`）已由用户确认：`Ctrl+R` 刷新后“会话交接”入口可见，弹层里“下个会话模式”下拉框列出 `标准` / `PTC` / `极简` / `创造` 并能选中“创造模式”；`plugin_manager list_plugins` 同时显示 `include:preset-standard` / `preset-ptc` / `preset-minimal` / `preset-cordis` 均 active，`include:session-handoff` active。
-- 真实 GUI 已确认自动跳转有效：交接后界面自动切到新会话，无需手动点“打开新会话”。选中“创造模式”后交接文档头部记 `Agent 预设: cordis`，新会话的工具集里也确实带 `cordis_inspect_*`（Agent Teams 同样可用），说明下拉选择按 `提示词 → agentPreset → 创建请求` 全链路生效。
-- 子智能体交接（0.8.0）在真实 GUI 里跑过一遍：旧会话派出 `quick`（已完成）与 `slow`（`Start-Sleep -Seconds 600`）两个子智能体后立即交接；交接文档出现 `## 子智能体 (2/2)`，`slow` 状态为“交接时仍在运行，已请求打断”；续接提示里出现 `## 子智能体接手` 与 `slow` 的自包含接手提示（原任务、已有进度、最后工具）。此时 `slow` 的后台作业在交接瞬间被 `kill`（会话日志 `status: killed`，`turn/end: aborted`），600 秒后也没有写出 `slow-done.txt`，进程表无残留。
+`npm run test:host` 运行 `tests/host/` 中四个脚本的默认场景（含会话填充的 native 和 PTC 模式），以及 `tests/timeline-selftest.mjs --host` 的原生 Timeline 测试。脚本会为 Desktop 子进程设置 `ELECTRON_RUN_AS_NODE=1`。单独运行宿主用例时，看到 `skipped` 表示未执行，不能算通过。
 
-> 工具列表是按回合生成的：安装/启用插件后，当前这一回合不会立刻多出 `session_handoff`，下一回合（或新会话）才会出现。这是正常现象。
+以下是额外场景，不属于默认组合：
 
-- 0.10.0（2026-12-21）本地验证：`node --check index.js`、`node selftest.mjs`（输出 `selftest: ok`）、`node --check client.js`、`node client-selftest.mjs`（输出 `client selftest: ok`）全部通过。新增覆盖：token 阈值与冷缓存降档、`/handoff` 命令、`model` 参数与未知模型拒绝、来源模型继承、客户端模型选择与用量环渲染。
+```sh
+node tests/host/gateway-host-selftest.mjs --ptc     # 模拟网关、PTC 参数拒绝及补步
+node tests/host/handoff-tree-selftest.mjs --late-user  # 晚到输入保留在原会话
+node tests/host/handoff-tree-selftest.mjs --reload     # 等待子代理时重载插件
+node tests/host/handoff-tree-selftest.mjs --two-hops   # 同一子代理连续调用模型，不是两次交接
+node tests/host/async-host-selftest.mjs --fork --reload
+node tests/host/async-host-selftest.mjs --fresh-subagents  # fork 改走 spawn，不继承父历史
+node tests/host/async-host-selftest.mjs --output-limit --fork --reload --team-race --late-user --multi-hop --retry
+node tests/host/async-host-selftest.mjs --worker-handoff
+```
+
+异步组合用离线模型返回 `max-tokens` 触发第一跳，再手动交接至第三个会话，检查任务竞争、晚到输入、重试和跨跳回传。各选项也可单独运行。详见[异步交接说明](async-handoff.md)。
+
+`--worker-handoff` 在缺少委派策略快照和恢复 API 的宿主上验证拒绝替换并保留原任务。以下成功替换场景**仅适用于提供这组 API 的宿主**，不适用于上游 DSH `0.4.1-alpha.2`：
+
+```sh
+node tests/host/async-host-selftest.mjs --worker-handoff-command        # 子代理执行 /handoff
+node tests/host/async-host-selftest.mjs --worker-handoff-retry          # 替代启动失败后重试
+node tests/host/async-host-selftest.mjs --worker-handoff-reload         # 重载恢复
+node tests/host/async-host-selftest.mjs --worker-handoff-root-active    # 父会话等待替代代理登记
+node tests/host/async-host-selftest.mjs --worker-handoff-late-reload    # 启动期间重载，保留排队消息
+node tests/host/async-host-selftest.mjs --worker-handoff-parent-offline # 直属父代理离线时挂到树根
+```
+
+## 交接耗时
+
+`timings` 在新建结果和文档末尾记录：`startedAt`、`queuedAt` 是毫秒时间戳，`documentMs` 为正文及打断复查写盘，`snapshotMs` 为子任务采集与打断复查（扣除写盘），`createMs` 为创建和必要的预设回退，`admissionMs` 为提交至回执。它们不等于新会话开始工作。
+
+`scripts/handoff-timing.mjs` 导出 `analyzeHandoff({ ...timings, events, handoffPath, transcriptPath, firstActionId })`。使用经授权、脱敏且从 `turn/start` 到 `turn/end` 连续的目标首轮事件。保留 `seq/time/type`、出队结构、工具名称和路径参数、配对 ID 及结果状态；PTC 还要保留 `rootCallId` 和 `subCallId`。路径脱敏前后要能一致匹配。
+
+- 端到端计时从 `triggeredAt` 开始。旧记录缺少该值时用 `startedAt`，不含子代理等待。分别统计子代理等待、快照至投递、队列认领、模型首答和首次工具成功。
+- `firstActionId` 是人工核实的首项有效任务动作的事件序号。入队、确认接手和读取交接材料不算开工。省略时只统计已结束首轮的回查量，首项任务动作耗时保持未知。
+- 恢复读取包括直接和嵌套的 `session_handoff_read`，以及针对交接文档和转录的 `read`、`grep`。并行区间取并集。`aggregateTimings(rows)` 分项返回 `n/p50/p95`，未知值不按 0 计。
+
+## 验证边界
+
+- 宿主测试使用隔离工作区、离线模型或模拟网关，验证交接控制流和持久化行为。重载插件不等于重启宿主。测试不能代替真实桌面上的面板显示、设置保存和会话跳转检查。
+- 已有上游 DSH `0.4.1-alpha.2` 隔离验证覆盖顶层交接、后台回传、Timeline、会话填充、PTC 和缺少委派策略时的安全拒绝。插件 `0.13.0` 的历史隔离另经安装版离线宿主验证。版本变化见[发布记录](releases.md)。
+- 离线验证不能确定真实网关的计数方式。实测需在已授权的隔离环境中固定路由与配置。使用已有耗尽标识与短输入、新标识与等价短输入或实际断点、新标识与合成长历史作对照。只记录脱敏的请求关联信息、标识是否改变、输入项数、本地轮和步、状态码与首个经核实的有效动作。区分上下文超限、单会话累计和账户范围限制，不记录凭据、完整请求头或真实任务内容。

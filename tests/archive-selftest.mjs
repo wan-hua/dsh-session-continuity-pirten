@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
-import { apply } from './index.js'
+import { apply } from '../index.js'
+import { createTestDir, tmp } from './temp.mjs'
 
-const tmp = fileURLToPath(new URL('./.tmp', import.meta.url))
-await mkdir(tmp, { recursive: true })
-const cwd = await mkdtemp(join(tmp, 'handoff-archive-'))
+const { cwd, cleanupTemp } = createTestDir('handoff-archive-')
 
 // DSH 0.4 can publish a turn's Git summary after whenIdle(), during creation.
 async function check(id, { change, pending, reject, failTimeline, enabled = true, archive = false } = {}) {
@@ -96,5 +93,5 @@ try {
   console.log('archive-selftest: ok')
 } finally {
   assert.equal(dirname(cwd), tmp)
-  await rm(cwd, { recursive: true, force: true })
+  cleanupTemp()
 }
