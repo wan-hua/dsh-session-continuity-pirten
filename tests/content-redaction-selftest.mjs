@@ -76,6 +76,18 @@ assert.match(maskedArgs.password, /^\[\[DSHR:[0-9a-f-]{36}\]\]$/)
 assert.match(maskedArgs.nested[0].email, /^\[\[DSHR:[0-9a-f-]{36}\]\]$/)
 assert.match(maskedArgs.nested[0].phone, /^\[\[DSHR:[0-9a-f-]{36}\]\]$/)
 assert.equal(maskedArgs.retries, 2)
+const placeholderCall = { role: 'user', content: [{ type: 'tool-call', name: 'send', id: 'c4',
+  arguments: JSON.stringify({ apiKey: '{{API_KEY}}' }) }] }
+const placeholderArgs = llm.forAdapter({ ...input, messages: [placeholderCall] }, pi).messages[0].content[0].arguments
+assert.equal(JSON.parse(placeholderArgs).apiKey, '[REDACTED]')
+const templateCall = { role: 'user', content: [{ type: 'tool-call', name: 'send', id: 'c5',
+  arguments: JSON.stringify({ apiKey: '{{YOUR_API_KEY}}' }) }] }
+const templateArgs = llm.forAdapter({ ...input, messages: [templateCall] }, pi).messages[0].content[0].arguments
+assert.equal(JSON.parse(templateArgs).apiKey, '[REDACTED]')
+const credentialTemplateCall = { role: 'user', content: [{ type: 'tool-call', name: 'send', id: 'c6',
+  arguments: JSON.stringify({ apiKey: '{{API_KEY}}' }) }] }
+const credentialTemplateArgs = llm.forAdapter({ ...input, messages: [credentialTemplateCall] }, pi).messages[0].content[0].arguments
+assert.equal(JSON.parse(credentialTemplateArgs).apiKey, '[REDACTED]', 'known template values never enter the reversible map')
 assert.equal(output.messages[5], messages[5])
 assert.equal(llm.forAdapter(input, pi).messages[3], output.messages[3])
 const modelCall = { type: 'tool-call', name: 'send', id: 'c2', arguments: JSON.stringify({
@@ -122,7 +134,9 @@ assert.notEqual(otherSession, output.messages[3], 'other Sessions use independen
 assert.doesNotMatch(JSON.stringify(otherSession), /fixture-value|alice@example\.test|13800138000/)
 config.disabledSessionIds = []
 assert.equal(JSON.stringify(input), before)
-assert.equal(llm.forAdapter(input, new DeepSeekAdapter()).messages, messages)
+const unsupported = { message: 'session-handoff: model request blocked because the adapter does not support content redaction' }
+assert.throws(() => llm.forAdapter(input, new DeepSeekAdapter()), unsupported)
+assert.throws(() => llm.forAdapter({ messages }, new DeepSeekAdapter()), unsupported)
 const clean = { filtered: true, messages: [{ role: 'user', content: [text('hello')] }] }
 assert.equal(llm.forAdapter(clean, pi), clean)
 clean.messages[0].content[0].text = 'new@example.test'
@@ -165,7 +179,8 @@ for (const enabled of [true, false, true]) {
   assert.deepEqual(Object.keys(out.tools[0].parameters.properties), ['code', 'description'])
   assert.equal(out.messages === messages, !enabled)
   assert.equal(llm.forAdapter({ ...ptc, sessionId: 'other' }, pi).tools, ptc.tools)
-  assert.equal(llm.forAdapter(ptc, new DeepSeekAdapter()).tools, ptc.tools)
+  if (enabled) assert.throws(() => llm.forAdapter(ptc, new DeepSeekAdapter()), unsupported)
+  else assert.equal(llm.forAdapter(ptc, new DeepSeekAdapter()).tools, ptc.tools)
   config.disabledSessionIds = ['local']
   assert.equal(llm.forAdapter(ptc, pi).tools, ptc.tools)
   config.disabledSessionIds = []
@@ -174,4 +189,21 @@ assert.ok(parameters.properties.sandbox_permissions)
 stop()
 assert.equal(llm.forAdapter, original)
 assert.deepEqual(events.eventNames(), [])
+for (const accessor of [undefined, () => { throw new Error('internal hook error') }]) {
+  const stopUnavailable = installContentRedaction({ ...ctx, accessor }, () => config)
+  const guard = events.listeners('llm/stream')[0]
+  let sent = 0
+  const send = () => ++sent
+  assert.throws(() => guard.call(llm, input, send), /request blocked because the content redaction hook is unavailable/)
+  assert.equal(sent, 0)
+  config.disabledSessionIds = ['local']
+  assert.equal(guard.call(llm, input, send), 1)
+  config.disabledSessionIds = []
+  toggle(false)
+  assert.equal(events.listeners('llm/stream').length, 0)
+  toggle(true)
+  assert.equal(events.listeners('llm/stream').length, 1)
+  stopUnavailable()
+  assert.deepEqual(events.eventNames(), [])
+}
 console.log('content redaction selftest: ok')

@@ -39,6 +39,24 @@ assert.match(markdown, /events\[8\] tool\/result; callId=test-call\n> Error: pri
 assert.match(markdown, /Turn ended: error\n\n> events\[9\]/)
 assert.doesNotMatch(markdown, /hidden-|private-reasoning/)
 assert.equal(render(events, { transcript: false }), '')
+const sensitiveEvents = [
+  user(text('user password=plain-secret')),
+  call({ password: 'call-secret' }),
+  result(text('result token=result-secret')),
+]
+const redacted = render(sensitiveEvents)
+assert.doesNotMatch(redacted, /plain-secret|call-secret|result-secret/)
+assert.equal((redacted.match(/\[REDACTED\]/g) ?? []).length, 3)
+const nested = render([call(JSON.stringify({ credentials: { databasePassword: { current: 'nested-secret' } } }))])
+assert.doesNotMatch(nested, /nested-secret/)
+assert.match(nested, /"credentials":"\[REDACTED\]"/)
+assert.equal(sensitiveEvents[0].data.content[0].text, 'user password=plain-secret')
+assert.equal(sensitiveEvents[1].data.arguments.password, 'call-secret')
+assert.equal(sensitiveEvents[2].data.message.content[0].text, 'result token=result-secret')
+const optOut = render(sensitiveEvents, { transcriptRedactionEnabled: false })
+assert.match(optOut, /plain-secret/)
+assert.match(optOut, /call-secret/)
+assert.match(optOut, /result-secret/)
 const privateOutput = render(events, { transcriptToolOutput: false })
 assert.doesNotMatch(privateOutput, /hidden-|private-|Tool result/)
 assert.match(privateOutput, /"pattern"/)
