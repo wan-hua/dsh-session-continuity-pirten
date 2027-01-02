@@ -32,7 +32,7 @@ export function sessionLimit(reason) {
   if (failure.code && !['INVALID_REQUEST', 'invalid_request_error', 'PI_AI_ERROR'].includes(failure.code)) return
   if (body?.code && body.code !== 'invalid_request_error' && body.code !== 'INVALID_REQUEST') return
   if (typeof message !== 'string') return
-  message = message.trim()
+  message = message.trim().replace(/^GPT\s+/i, '')
   const turns = /^This session has reached its limit of ([1-9]\d*) (?:assistant )?turns?[.!]\s+(?:Tool use can add turns\.\s+)?Start a new session to continue[.!]/i.exec(message)
   if (turns) {
     const note = message.slice(turns[0].length)

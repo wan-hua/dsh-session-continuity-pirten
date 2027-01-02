@@ -14,11 +14,14 @@ assert.deepEqual(match({ message: JSON.stringify({ error: JSON.parse(body) }) })
 const assistantLimit = 'This session has reached its limit of 100 assistant turns. Tool use can add turns. ' +
   'Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.'
 assert.deepEqual(match({ status: 400, message: 'pirten API error (400): ' + body.replace(message, assistantLimit) }), { turns: 100 })
+const gptLimit = 'pirten API error (400): ' + body.replace(message, 'GPT ' + assistantLimit.replace('100', '130'))
+assert.deepEqual(match({ status: 400, message: gptLimit }), { turns: 130 })
 assert.deepEqual(match({ status: 400, message: 'This session has reached its limit of 37 assistant turns. Start a new session to continue.' }), { turns: 37 })
 const context = 'This session is approaching the context limit of 250K. Start a new session to continue.'
 const pirten = 'pirten API error (400): ' + JSON.stringify({ code: 'invalid_request_error',
   message: context + ' Completed turns will still count toward your pass rate.', type: 'invalid_request_error' })
 assert.deepEqual(match({ message: pirten, code: 'PI_AI_ERROR' }), { contextLimit: '250K' })
+assert.deepEqual(match({ message: pirten.replace(context, 'GPT ' + context), code: 'PI_AI_ERROR' }), { contextLimit: '250K' })
 assert.deepEqual(match({ message: context.replace('250K', '128K'), status: 400 }), { contextLimit: '128K' })
 const negatives = [
   {}, { message: '400 invalid_request_error' }, { message: 'open API error (429): ' + body },
@@ -29,6 +32,9 @@ const negatives = [
   { message: pirten.replace('pass rate.', 'pass rate. Switch accounts.') },
   { message: 'This session is approaching the context limit of 250K.', status: 400 },
   { message: assistantLimit, status: 429 },
+  { message: gptLimit, status: 429 },
+  { message: gptLimit.replace('GPT ', 'Quoted '), status: 400 },
+  { message: gptLimit.replace('GPT ', 'GPT said: '), status: 400 },
   { message: assistantLimit.replace('Start a new session to continue. ', ''), status: 400 },
   { message: assistantLimit + ' Switch accounts.', status: 400 },
   { message: message.replace('100', '0'), status: 400 },
