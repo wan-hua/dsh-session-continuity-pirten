@@ -2,20 +2,22 @@
 
 > 从 README 拆出的历史发布/索引/官方目录记录。
 
-## 发布准备状态
+当前版本：`dsh-session-continuity-pirten@0.13.0`（2027-01-02）
 
-当前发布：`dsh-session-continuity-pirten@0.12.1`（2027-01-02 01:59 UTC，新增上游 DSH 0.4.1-alpha.2 兼容声明）
+## 0.13.0
 
-## 0.12.1
+- 新增「阻止子代理继承父会话历史」设置，默认关闭。开启后，继承型本地子代理请求改走 `spawn`，继承型外部 provider 在调用边界被拒绝；普通 Session fork 不在插件拦截范围内。
+- 插件卸载后，即使其他插件保留了 `subagents.startActivation` 的旧引用，历史隔离策略也不再生效。若宿主不允许包装此方法，插件会记录警告。
+- 自动交接现在能识别带 `GPT` 前缀的会话上限错误。无法确定模型时，在预留目标会话前停止交接；旧版宿主恢复交接时也会核对源会话与目标会话的工作区。
+- 内容脱敏现在能识别工具参数和文本中以驼峰命名的凭据字段。
+
+## 0.12.1（2027-01-02 01:59 UTC）
 
 - 将 `engines.dsh` 扩展到上游 DSH `0.4.1-alpha.2`，并将 0.5.0 预发布版排除在兼容范围之外。
 - 最新上游 Host 的顶层交接、后台回传、会话填充和 PTC 路径通过隔离离线集成测试。由于该 Host 没有委派策略快照与恢复 API，替换在途子代理仍会安全拒绝，原子代理保持运行。
 - DSH `ctx.plugin()` 返回可等待的 Fiber。Host 自测改为先保存 Fiber 再等待，使重载测试能在最新版 DSH 中正确释放插件。
 
-## 后续工作区改动（未发布）
-
-- 新增「阻止子代理继承父会话历史」设置。开启后，继承型本地子代理请求改走 `spawn`，继承型外部 provider 在调用边界被拒绝；普通 Session fork 不在插件拦截范围内。
-- 该功能通过包装当前 DSH 的共享 `subagents.startActivation` 方法实现，因为现有 Host API 没有 per-activation 历史策略。若 Host 不允许替换该方法，插件会记录警告，用户应先核对 Host 兼容性。
+## 0.12.0
 
 当前项目以 **DSH Session Continuity** 名称维护在 [wan-hua/dsh-session-continuity-pirten](https://github.com/wan-hua/dsh-session-continuity-pirten)，npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`。来源声明见[项目来源与沿革](project-origin.md)。
 

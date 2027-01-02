@@ -10,7 +10,7 @@
 - 最新 DSH 的 `evaluatePluginCompatibility` 接受 `0.4.1-alpha.2` 清单，并拒绝 `0.5.0-alpha.1`。
 - 未用真实 DSH Desktop `0.4.1-alpha.2` 验证 GUI 面板注入或会话跳转。
 
-## 当前工作区改动 · 子代理历史策略
+## 0.13.0 · 子代理历史策略
 
 - `node subagent-history-selftest.mjs` 通过，覆盖 fork 请求重定向到 spawn、设置动态切换、外部历史 provider 拒绝、spawn 缺失时拒绝，以及插件卸载恢复原方法。
 - 对 `index.js`、`subagent-history.js`、`async-host-selftest.mjs`、`client.js` 分别运行 `node --check`，并运行插件基础/客户端自测，均通过。

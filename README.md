@@ -21,7 +21,7 @@
 
 ## 安装
 
-在 DSH 的「插件 → 添加插件」中选择本项目根目录即可安装本地版，无需编译。npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`，可运行 `npm install dsh-session-continuity-pirten` 或 `dsh plugin add dsh-session-continuity-pirten` 安装。已有公开市场条目仍叫 **Session Handoff**，对应旧包 `dsh-handoff-session`，暂未迁移。`0.12.1` 增加了上游 DSH `0.4.1-alpha.2` 的兼容声明。
+在 DSH 的「插件 → 添加插件」中选择本项目根目录即可安装本地版，无需编译。npm 包名和 DSH 插件 ID 均为 `dsh-session-continuity-pirten`，可运行 `npm install dsh-session-continuity-pirten` 或 `dsh plugin add dsh-session-continuity-pirten` 安装。已有公开市场条目仍叫 **Session Handoff**，对应旧包 `dsh-handoff-session`，暂未迁移。[0.13.0](docs/releases.md) 新增了可选的子代理历史隔离设置，默认关闭。
 
 支持 DSH `>=0.2.0-rc.2 <0.4.0-0 || ^0.4.0-rc.1 || >=0.4.1-alpha.2 <0.5.0-0`。
 
