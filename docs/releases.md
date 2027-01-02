@@ -2,7 +2,7 @@
 
 > 从 README 拆出的历史发布/索引/官方目录记录。
 
-当前版本：`dsh-session-continuity-pirten@0.13.0`（2027-01-02）
+当前发布：`dsh-session-continuity-pirten@0.13.0`（2027-01-02 05:16 UTC）
 
 ## 0.13.0
 
