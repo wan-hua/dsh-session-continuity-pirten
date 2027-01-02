@@ -865,6 +865,15 @@ const listedRetry = await tool.execute(
 )
 assert.equal(listedRetry.status, 'reused', 'a listed Session is reusable')
 assert.equal(listedRetry.newSessionId, strandedRetry.newSessionId)
+workspaces.push({ id: 'ws-current', path: temp })
+workspaceMembers.set('ws-current', [session.id])
+const movedRetry = await tool.execute(
+  { summary: 'moved source', nextPrompt: 'stay in the current workspace' },
+  { agent: { session }, signal: new AbortController().signal, concludeTurn() {} },
+)
+assert.equal(movedRetry.status, 'created', 'a target in another workspace must not be reused')
+assert.equal(createdRequest.workspaceId, 'ws-current')
+workspaces.pop()
 workspaces.pop()
 
 // Compatibility: a DSH build that exposes only the hard requirements (tools +
@@ -997,6 +1006,13 @@ await checkModel({ session: autoSession }, undefined, route)
 // Catalog and effort failures must precede even the transcript and child interrupts.
 {
   const before = [createdCount, interrupted.length, promptedRequest, await readdir(dirname(withModel.handoffPath))]
+  const notices = []
+  const unrouted = { ...session, id: 'no-model', seq: 0, readEvents: async () => [],
+    append: (_type, data) => notices.push(data.source) }
+  ctx.sessions = { flush: async () => true }
+  await assert.rejects(() => checkModel({ session: unrouted }, undefined, route), /cannot establish model route/i)
+  delete ctx.sessions
+  assert.ok(notices.every(source => !source.record), 'do not reserve a handoff that cannot be resumed')
   const unsupported = { session, model: { current: () => ({ ...route, reasoningEffort: 'unsupported' }) } }
   await assert.rejects(() => checkModel(unsupported, undefined, route), /unsupported effort/)
   const { llm } = ctx

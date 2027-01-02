@@ -941,6 +941,8 @@ function workspaceMatches(ctx, sourceId, targetId) {
     }
     const workspaces = registry?.list?.() ?? []
     if (!Array.isArray(workspaces) || workspaces.length === 0) return undefined
+    const owner = workspaces.find(workspace => workspace?.sessionIds?.includes(sourceId))
+    if (owner) return owner.sessionIds.includes(targetId)
     return workspaces.some((workspace) => workspace?.sessionIds?.includes(targetId))
   } catch {
     return undefined
@@ -1427,6 +1429,7 @@ async function performHandoff(options) {
   const modelChoice = modelInherited || (requested.provider === current?.provider && requested.model === current.model)
     ? current
     : requested
+  if (durable && !modelChoice) throw new Error('Cannot establish model route for the new Session')
   if (requested) await validateModelChoice(ctx, modelChoice)
 
   const normalized = {
